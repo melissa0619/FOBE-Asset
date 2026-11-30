@@ -119,6 +119,9 @@ async function validateTunnel(apiBaseUrl, { fetchImpl = globalThis.fetch, timeou
   if (!response.ok) {
     const error = new Error(`Tunnel health check returned HTTP ${response.status} from ${apiBaseUrl}/health. Confirm the Node-RED /api proxy removes the prefix correctly.`); error.transient = isTransientStatus(response.status); throw error;
   }
+  let body;
+  try { body = await response.json(); } catch { throw new Error('Tunnel health response is not valid JSON.'); }
+  if (body?.status !== 'ok' || !Object.hasOwn(body, 'last_successful_sync')) throw new Error('Tunnel health response does not match the FOBE API contract.');
   if (pagesOrigin) {
     const allowedOrigin = response.headers.get('access-control-allow-origin');
     if (allowedOrigin !== '*' && allowedOrigin !== pagesOrigin) throw new Error(`Tunnel health check did not allow the configured GitHub Pages origin (${pagesOrigin}) through CORS.`);
@@ -162,13 +165,16 @@ class GitHubConfigPublisher {
 }
 
 class TunnelWatcherController {
-  constructor({ validate = validateTunnel, publish, persistEnv = async () => {}, persist = async () => {}, logger = console } = {}) {
+  constructor({ validate = validateTunnel, publish, persistEnv = async () => {}, persist = async () => {}, logger = console, retryDelay = 30000, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
     this.validate = validate; this.publish = publish; this.persistEnv = persistEnv; this.persist = persist; this.logger = logger;
     this.latest = null; this.sequence = 0; this.running = false; this.publishedUrl = null;
+    this.retryDelay = retryDelay; this.setTimer = setTimer; this.clearTimer = clearTimer; this.retryTimer = null; this.failures = 0; this.candidate = null;
   }
 
   async observe(apiBaseUrl) {
-    if (!apiBaseUrl || apiBaseUrl === this.publishedUrl) return;
+    if (!apiBaseUrl) { this.candidate = null; this.sequence++; if (this.retryTimer) this.clearTimer(this.retryTimer); this.retryTimer = null; return; }
+    if (apiBaseUrl !== this.candidate) { this.candidate = apiBaseUrl; this.failures = 0; if (this.retryTimer) this.clearTimer(this.retryTimer); this.retryTimer = null; }
+    if (apiBaseUrl === this.publishedUrl) return;
     this.latest = { apiBaseUrl, sequence: ++this.sequence };
     if (this.running) return;
     this.running = true;
@@ -184,10 +190,15 @@ class TunnelWatcherController {
           const result = await this.publish(candidate.apiBaseUrl);
           if (candidate.sequence !== this.sequence) continue;
           await this.persist(result.config);
-          this.publishedUrl = candidate.apiBaseUrl;
+          this.publishedUrl = candidate.apiBaseUrl; this.failures = 0;
           this.logger.log(result.changed ? `Published public tunnel endpoint: ${candidate.apiBaseUrl}` : 'Tunnel endpoint already published.');
         } catch (error) {
-          if (candidate.sequence === this.sequence) this.logger.error(`Tunnel endpoint was not published: ${error.message}`);
+          if (candidate.sequence === this.sequence) {
+            this.logger.error(`Tunnel endpoint was not published: ${error.message}`);
+            this.failures++; const delay = Math.min(this.retryDelay * 2 ** Math.min(this.failures - 1, 5), 900000);
+            if (this.retryTimer) this.clearTimer(this.retryTimer);
+            this.retryTimer = this.setTimer(() => { this.retryTimer = null; if (this.candidate === candidate.apiBaseUrl) void this.observe(candidate.apiBaseUrl); }, delay);
+          }
         }
       }
     } finally { this.running = false; }
@@ -205,17 +216,18 @@ async function start() {
       const urls = extractTunnelUrls(await readTunnelLog(logPath));
       const latestUrl = urls.at(-1);
       if (!latestUrl) {
+        await controller.observe(null);
         console.warn(`No complete Cloudflare Quick Tunnel URL found in ${logPath}; waiting for a line containing https://<name>.trycloudflare.com.`);
         return;
       }
       console.log(`Detected latest Cloudflare tunnel endpoint: ${latestUrl}`);
       await controller.observe(latestUrl);
     } catch (error) {
-      if (error.code === 'ENOENT') console.warn(`Tunnel log does not exist yet: ${logPath}. Waiting for Cloudflare to create it.`);
+      if (error.code === 'ENOENT') { await controller.observe(null); console.warn(`Tunnel log does not exist yet: ${logPath}. Waiting for Cloudflare to create it.`); }
       else console.error(`Tunnel log could not be read: ${error.message}`);
     }
   };
-  chokidar.watch(logPath, { ignoreInitial: false, awaitWriteFinish: { stabilityThreshold: 750, pollInterval: 100 } }).on('add', inspect).on('change', inspect).on('error', error => console.error(`Tunnel log watcher failed: ${error.message}`));
+  chokidar.watch(logPath, { ignoreInitial: false, awaitWriteFinish: { stabilityThreshold: 750, pollInterval: 100 } }).on('add', inspect).on('change', inspect).on('unlink', inspect).on('error', error => console.error(`Tunnel log watcher failed: ${error.message}`));
   console.log(`Watching tunnel log: ${logPath}`);
 }
 

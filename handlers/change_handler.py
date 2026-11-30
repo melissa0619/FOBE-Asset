@@ -204,6 +204,8 @@ def sync_snapshot(
             conn.execute("ALTER TABLE change_events ADD COLUMN entity_type TEXT")
         if "entity_id" not in existing_columns:
             conn.execute("ALTER TABLE change_events ADD COLUMN entity_id TEXT")
+        if "sync_started_at" not in existing_columns:
+            conn.execute("ALTER TABLE change_events ADD COLUMN sync_started_at TEXT")
 
         def add_event(event_type, entity_type, entity_id, old, new):
             event = {
@@ -219,8 +221,8 @@ def sync_snapshot(
                 """
                 INSERT INTO change_events (
                     event_type, item_id, previous_value, new_value,
-                    detected_at, entity_type, entity_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    detected_at, entity_type, entity_id, sync_started_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event_type,
@@ -230,6 +232,7 @@ def sync_snapshot(
                     detected_at,
                     entity_type,
                     entity_id,
+                    run_started_at,
                 ),
             )
 

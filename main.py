@@ -1,11 +1,12 @@
 from api.itemit_client import ItemitClient
+import argparse
 import logging
 import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
 
-from storage.database import DB_PATH, save_initial_baseline
+from storage.database import DB_PATH, save_initial_baseline, mark_sync_process_completed, latest_completed_sync
 from handlers.collection_membership_sync import reconcile
 from storage.run_lock import SyncAlreadyRunning, SyncRunLock
 from handlers.change_handler import (
@@ -27,11 +28,21 @@ def configure_logging():
     )
 
 
-def main():
+def main(*, scheduled_due=None):
     configure_logging()
     started_at = datetime.now(timezone.utc).isoformat()
-    with SyncRunLock(LOCK_PATH):
-        return run_sync(started_at)
+    with SyncRunLock(LOCK_PATH, started_at=started_at):
+        if scheduled_due is not None:
+            now = datetime.now(timezone.utc)
+            if scheduled_due.tzinfo is None or scheduled_due > now:
+                raise ValueError('Scheduled due time must be timezone-aware and not in the future')
+            completed = latest_completed_sync(DB_PATH, now=now)
+            if completed is not None and completed >= scheduled_due:
+                logging.info('Scheduled occurrence %s was already satisfied by a completed synchronization', scheduled_due.isoformat())
+                return 76
+        result = run_sync(started_at)
+        mark_sync_process_completed(started_at)
+        return result
 
 
 def run_sync(started_at):
@@ -97,7 +108,7 @@ def run_sync(started_at):
     if pending_items:
         print(f"Rechecking {len(pending_items)} missing item(s)...")
         confirmation_items = build_index(
-            client.get_all_items(), "Confirmation items"
+            client.get_all_items(force_refresh=True), "Confirmation items"
         )
         if pending_items & set(confirmation_items):
             raise RuntimeError(
@@ -107,7 +118,7 @@ def run_sync(started_at):
     if pending_collections:
         print(f"Rechecking {len(pending_collections)} missing Collection(s)...")
         confirmation_collections = build_index(
-            client.get_all_collections(), "Confirmation Collections"
+            client.get_all_collections(force_refresh=True), "Confirmation Collections"
         )
         if pending_collections & set(confirmation_collections):
             raise RuntimeError(
@@ -170,11 +181,16 @@ def print_collection_result(summary, mode):
 
 if __name__ == "__main__":
     try:
-        main()
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--manual-refresh', action='store_true')
+        parser.add_argument('--scheduled-due')
+        args = parser.parse_args()
+        due = datetime.fromisoformat(args.scheduled_due) if args.scheduled_due else None
+        sys.exit(main(scheduled_due=due) or 0)
     except SyncAlreadyRunning as error:
         logging.basicConfig(level=logging.INFO)
         logging.warning("Synchronization skipped: %s", error)
-        sys.exit(0)
+        sys.exit(75)
     except Exception:
         logging.exception("Synchronization failed; SQLite snapshot was not changed")
         sys.exit(1)

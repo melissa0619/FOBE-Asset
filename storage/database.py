@@ -83,6 +83,48 @@ def last_successful_run(db_path=DB_PATH):
         ).fetchone()
 
 
+
+def latest_completed_sync(db_path=DB_PATH, *, now=None):
+    """Read a fully completed success without mutating the history database."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError('Current time must be timezone-aware')
+    path = Path(db_path).resolve()
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)) as conn:
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(sync_runs)')}
+        if not columns or 'process_completed_at' not in columns:
+            return None  # Legacy/empty history has no trustworthy completion marker.
+        required = {'started_at', 'completed_at', 'status'}
+        if not required.issubset(columns):
+            raise sqlite3.DatabaseError('Synchronization history has an invalid schema')
+        rows = conn.execute("SELECT started_at, completed_at, process_completed_at FROM sync_runs WHERE status = 'SUCCESS' AND process_completed_at IS NOT NULL").fetchall()
+    valid = []
+    for row in rows:
+        try:
+            started, completed, marker = (datetime.fromisoformat(value.replace('Z', '+00:00')) for value in row)
+            if any(value.tzinfo is None for value in (started, completed, marker)):
+                continue
+            if started <= completed <= marker <= now:
+                valid.append(marker.astimezone(timezone.utc))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return max(valid, default=None)
+
+def mark_sync_process_completed(started_at, db_path=DB_PATH):
+    """Mark the existing transactional success record after the full run returns."""
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        ensure_sync_run_table(conn)
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(sync_runs)')}
+        if 'process_completed_at' not in columns:
+            conn.execute('ALTER TABLE sync_runs ADD COLUMN process_completed_at TEXT')
+        cursor = conn.execute(
+            "UPDATE sync_runs SET process_completed_at = ? WHERE started_at = ? AND status = 'SUCCESS'",
+            (datetime.now(timezone.utc).isoformat(), started_at),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError('Unable to identify the successful synchronization record')
+
+
 def ensure_deletion_columns(conn):
     """Migrate an existing database without dropping or resetting any data.
 
@@ -163,6 +205,12 @@ def save_initial_baseline(items, collections, current_locations, run_started_at=
                 detected_at TEXT NOT NULL
             );
         """)
+        # The API always reads membership data, even before itemit has returned
+        # any memberships.  Create the empty, canonical membership tables with
+        # the baseline so a newly initialized database is immediately readable.
+        # (The regular synchronizer calls the same helper before reconciling.)
+        from handlers.collection_membership_sync import ensure_table
+        ensure_table(conn)
         ensure_sync_run_table(conn)
 
         # Also upgrades older baselines that predate is_active.

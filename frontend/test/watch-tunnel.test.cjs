@@ -99,3 +99,45 @@ test('watcher updates local VITE_API_BASE_URL after validation and before GitHub
   await watcher.observe('https://validated.trycloudflare.com/api');
   assert.deepEqual(events, ['validated', 'env', 'published']);
 });
+
+test('failed health validation retries without another log event', async () => {
+  let timer, attempts = 0, publications = 0;
+  const watcher = new TunnelWatcherController({ logger: { log() {}, error() {} }, setTimer: callback => { timer = callback; return 1; }, clearTimer() {}, validate: async () => { if (++attempts === 1) throw Error('not ready'); }, publish: async url => { publications++; return { changed: true, config: { apiBaseUrl: url } }; } });
+  await watcher.observe('https://example.trycloudflare.com/api');
+  assert.equal(publications, 0); assert.ok(timer);
+  timer(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(publications, 1);
+});
+
+test('a new tunnel cancels the old candidate retry', async () => {
+  let timer, cleared = false; const published = [];
+  const watcher = new TunnelWatcherController({ logger: { log() {}, error() {} }, setTimer: callback => { timer = callback; return 1; }, clearTimer: () => { cleared = true; }, validate: async url => { if (url.includes('old')) throw Error('not ready'); }, publish: async url => { published.push(url); return { changed: true, config: {} }; } });
+  await watcher.observe('https://old.trycloudflare.com/api'); const oldTimer = timer;
+  await watcher.observe('https://new.trycloudflare.com/api'); oldTimer(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cleared, true); assert.deepEqual(published, ['https://new.trycloudflare.com/api']);
+});
+
+test('health check rejects unrelated or invalid gateway responses', async () => {
+  const { validateTunnel } = require('../../scripts/watch-tunnel.cjs');
+  await assert.rejects(validateTunnel('https://example.trycloudflare.com/api', { fetchImpl: async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 }) }), /contract/);
+  await assert.rejects(validateTunnel('https://example.trycloudflare.com/api', { fetchImpl: async () => new Response('not json', { status: 200 }) }), /JSON/);
+  await validateTunnel('https://example.trycloudflare.com/api', { fetchImpl: async () => new Response(JSON.stringify({ status: 'ok', last_successful_sync: null }), { status: 200 }) });
+});
+
+test('removing a tunnel candidate cancels retries until a new log URL appears', async () => {
+  let timer; const published = [];
+  const watcher = new TunnelWatcherController({ logger: { log() {}, error() {} }, setTimer: callback => { timer = callback; return 1; }, clearTimer() {}, validate: async url => { if (url.includes('old')) throw Error('unavailable'); }, publish: async url => { published.push(url); return { changed: true, config: {} }; } });
+  await watcher.observe('https://old.trycloudflare.com/api'); const previous = timer;
+  await watcher.observe(null); previous(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(published, []);
+  await watcher.observe('https://new.trycloudflare.com/api');
+  assert.deepEqual(published, ['https://new.trycloudflare.com/api']);
+});
+
+test('publication failure is retried without another log event', async () => {
+  let timer, attempts = 0;
+  const watcher = new TunnelWatcherController({ logger: { log() {}, error() {} }, setTimer: callback => { timer = callback; return 1; }, clearTimer() {}, validate: async () => {}, publish: async () => { if (++attempts === 1) throw Error('temporary failure'); return { changed: false, config: {} }; } });
+  await watcher.observe('https://example.trycloudflare.com/api');
+  assert.equal(attempts, 1); timer(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2);
+});

@@ -331,6 +331,8 @@ class ItemitClient:
                 break
             skip += len(page)
             if len(page) < limit:
+                if total is not None and len(records) < total:
+                    raise RuntimeError(f"Pagination stopped before all {label} were fetched")
                 break
         return records
 

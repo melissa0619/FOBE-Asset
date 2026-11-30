@@ -12,6 +12,10 @@ build/
 develop-eggs/
 dist/
 .frontend-build/
+.phase6-test-build/
+.phase-*/
+frontend/.phase-*/
+ui-comparison/
 downloads/
 eggs/
 .eggs/
@@ -38,6 +42,7 @@ pip-log.txt
 pip-delete-this-directory.txt
 
 # Unit test / coverage reports
+test-results/
 htmlcov/
 .tox/
 .nox/
@@ -220,6 +225,8 @@ tempCodeRunnerFile.py
 *.sqlite3
 data/
 input/
+/logs/service-manager-status.json
+/logs/service-manager.lock
 
 # Frontend dependencies and build output
 node_modules/
@@ -238,3 +245,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Original IFC source models are local assets, not repository content.
+/ifc-source/
