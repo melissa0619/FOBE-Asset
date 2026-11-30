@@ -36,6 +36,28 @@ test('development resolver preserves the local Vite /api proxy', async () => {
   assert.equal(await resolver.resolve(), '/api');
 });
 
+test('development ignores an absolute tunnel URL and sends PATCH through Vite', async () => {
+  const requests = [];
+  const resolver = createRuntimeConfigResolver({ isDevelopment: true, fallbackBaseUrl: 'https://old.trycloudflare.com/api' });
+  const client = createApiClient({ isDevelopment: true, resolver, fetchImpl: async (url, options) => { requests.push({ url, options }); return new Response('{}', { status: 200 }); } });
+  await client.updateDisplayName({ model_key: 'black', ifc_global_id: 'guid', display_name: 'New name' });
+  assert.equal(requests[0].url, '/api/mappings/display-name');
+  assert.equal(requests[0].options.method, 'PATCH');
+  assert.equal(requests[0].options.headers['Content-Type'], 'application/json');
+});
+
+test('successful mapping mutations notify other tabs, but failed mutations do not', async () => {
+  const original = globalThis.localStorage; const changes = []; let succeed = true;
+  globalThis.localStorage = { setItem: (key, value) => changes.push([key, value]) };
+  try {
+    const client = createApiClient({ isDevelopment: true, fetchImpl: async () => new Response('{}', { status: succeed ? 200 : 409 }) });
+    await client.updateDisplayName({ model_key: 'black', ifc_global_id: 'guid', display_name: 'New' });
+    assert.equal(changes.length, 1); assert.equal(changes[0][0], 'fobe.mapping-invalidation');
+    succeed = false; await assert.rejects(() => client.updateDisplayName({ model_key: 'black', ifc_global_id: 'guid', display_name: 'Other' }));
+    assert.equal(changes.length, 1);
+  } finally { if (original === undefined) delete globalThis.localStorage; else globalThis.localStorage = original; }
+});
+
 test('API connection failure refreshes runtime configuration and preserves endpoint paths', async () => {
   let configRead = 0; const requested = [];
   const resolver = createRuntimeConfigResolver({ fetchImpl: async url => {

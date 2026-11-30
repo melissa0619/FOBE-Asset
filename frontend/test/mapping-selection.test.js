@@ -1,8 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mappedIfcDisplayName, mappingForIfc } from '../src/mapping-selection.js';
+import { mappedIfcDisplayName, mappingForIfc, mappingsForSelection, healthSelectionIdentity } from '../src/mapping-selection.js';
 
 const mapping = (modelKey, ifcGlobalId, itemitItemId, status = 'CONFIRMED') => ({ model_key: modelKey, ifc_global_id: ifcGlobalId, itemit_item_id: itemitItemId, mapping_status: status });
+
+test('health uses model identity and refuses ambiguous overview identities', () => {
+  const indexes = new Map([['black', new Map([['id', {}]])], ['white', new Map()]]);
+  assert.deepEqual(healthSelectionIdentity('building', 'id', indexes), { modelKey: 'black', globalId: 'id' });
+  indexes.get('white').set('id', {});
+  assert.equal(healthSelectionIdentity('building', 'id', indexes), null);
+  assert.deepEqual(healthSelectionIdentity('white', 'id', indexes), { modelKey: 'white', globalId: 'id' });
+});
+
+test('overview shows all confirmed matches while room selections stay model-specific', () => {
+  const mappings = [mapping('black', 'shared', 'one'), mapping('foyer', 'shared', 'two'), mapping('white', 'shared', 'three', 'UNMAPPED'), mapping('black', 'other', 'four')];
+  assert.deepEqual(mappingsForSelection(mappings, 'building', 'shared').map(item => item.itemit_item_id), ['one', 'two']);
+  assert.deepEqual(mappingsForSelection(mappings, 'black', 'shared').map(item => item.itemit_item_id), ['one']);
+  assert.deepEqual(mappingsForSelection(mappings, 'white', 'shared'), []);
+});
 
 test('finds a confirmed mapping only when both model key and IFC GlobalId match', () => {
   const mappings = [

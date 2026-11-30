@@ -1,0 +1,39 @@
+export function matchesReview(row, filter, query = '') {
+  const status = row.verification_status || 'BASELINE_REQUIRED';
+  const changes = row.detected_changes || [];
+  const restored = (row.restored_sources || []).length > 0 || changes.some(change => change.type === 'RESTORED');
+  const unavailable = status === 'UNABLE_TO_VERIFY' || (row.unavailable_sources || []).length > 0;
+  if (filter === 'deleted' && !['ITEMIT_DELETED', 'IFC_DELETED', 'BOTH_DELETED'].includes(status)) return false;
+  if (filter === 'unavailable' && !unavailable && !restored) return false;
+  if (filter === 'modified' && !changes.some(change => change.type === 'MODIFIED') && !(status === 'PENDING_VERIFICATION' && !changes.length && !restored && !unavailable)) return false;
+  const value = [row.display_name, row.model_key, row.ifc_global_id, row.itemit_item_id, row.ifc_name, row.itemit_name, row.verified_snapshots?.ifc?.ifc_name, row.verified_snapshots?.itemit?.name, row.detected_sources?.ifc?.ifc_name, row.detected_sources?.itemit?.name].join(' ').toLowerCase();
+  return value.includes(query.trim().toLowerCase());
+}
+
+export function canVerify(row, capability) {
+  return Boolean(capability?.can_verify && row?.source_revision && ['PENDING_VERIFICATION', 'BASELINE_REQUIRED'].includes(row.verification_status || 'BASELINE_REQUIRED') && row.detected_sources?.ifc && row.detected_sources?.itemit && !(row.unavailable_sources || []).length);
+}
+
+export function displayValue(value) {
+  if (value === null || value === undefined) return 'Not available';
+  if (Array.isArray(value)) return value.length ? value.map(displayValue).join('; ') : 'None';
+  if (typeof value === 'object') return Object.entries(value).map(([key, entry]) => `${key.replaceAll('_', ' ')}: ${displayValue(entry)}`).join('; ') || 'None';
+  return String(value);
+}
+
+export function createVerificationAction({ verify, confirm, reload }) {
+  let submitting = false;
+  return async row => {
+    if (submitting) return { status: 'busy' };
+    if (!confirm('Accept the latest source values as the new verified baseline? The existing IFC–itemit relationship will remain unchanged.')) return { status: 'cancelled' };
+    submitting = true;
+    try {
+      await verify({ model_key: row.model_key, ifc_global_id: row.ifc_global_id, source_revision: row.source_revision });
+      await reload();
+      return { status: 'verified' };
+    } catch (error) {
+      if (error.status === 409) { await reload(); return { status: 'stale' }; }
+      throw error;
+    } finally { submitting = false; }
+  };
+}

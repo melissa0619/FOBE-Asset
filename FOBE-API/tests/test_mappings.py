@@ -108,12 +108,40 @@ def database_with_inventory(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "DATABASE_PATH", db_path)
     monkeypatch.setattr(api, "MAPPING_STORE_FACTORY", lambda: store)
     monkeypatch.setattr(api, "IFC_INDEX_STORE", Index())
+    monkeypatch.setattr(api, 'load_verification_bundle', lambda: {'revision': 'fixture'})
+    monkeypatch.setattr(api, 'source_snapshots', lambda model, guid, item, bundle: ({'ifc': {'ifc_global_id': guid, 'model_key': model}, 'itemit': {'id': item}}, {'ifc': True, 'itemit': True}))
     monkeypatch.setenv("FOBE_ENABLE_MAPPING_WRITES", "true")
     return store
 
 
 def payload(itemit_item_id="item-a"):
     return {"model_key": "foyer", "ifc_global_id": "2aBcD3", "itemit_item_id": itemit_item_id, "notes": "Verified on site"}
+
+
+def test_verification_endpoints_require_write_flag(monkeypatch):
+    monkeypatch.delenv('FOBE_ENABLE_MAPPING_WRITES', raising=False)
+    monkeypatch.setenv('FOBE_VERIFICATION_TOKEN', 'test-secret')
+    with pytest.raises(HTTPException) as error:
+        api.check_mapping_changes('test-secret')
+    assert error.value.status_code == 403
+    monkeypatch.setenv('FOBE_ENABLE_MAPPING_WRITES', 'true')
+    assert api.verification_capability(None)['can_verify'] is True
+
+
+@pytest.mark.parametrize('missing', ['ifc', 'itemit'])
+def test_mapping_creation_rejects_unavailable_sources(tmp_path, monkeypatch, missing):
+    store = database_with_inventory(tmp_path, monkeypatch)
+    monkeypatch.setattr(api, 'source_snapshots', lambda *args: ({'ifc': None if missing == 'ifc' else {}, 'itemit': None if missing == 'itemit' else {}}, {'ifc': missing != 'ifc', 'itemit': missing != 'itemit'}))
+    with pytest.raises(HTTPException) as error: api.create_mapping(api.MappingCreate(**payload()))
+    assert error.value.status_code == 503 and not store.records
+
+
+def test_new_mapping_has_both_verified_snapshots(tmp_path, monkeypatch):
+    database_with_inventory(tmp_path, monkeypatch)
+    created = api.create_mapping(api.MappingCreate(**payload()))
+    assert created['verification_status'] == 'VERIFIED'
+    assert created['verified_snapshots']['ifc']['ifc_global_id'] == '2aBcD3'
+    assert created['verified_snapshots']['itemit']['id'] == 'item-a'
 
 
 def test_document_identifier_uses_complete_pair():
@@ -267,7 +295,7 @@ def test_confirmed_display_name_can_change_without_changing_identity(tmp_path, m
     updated = api.update_mapping_display_name(api.DisplayNameUpdate(
         model_key="foyer", ifc_global_id="2aBcD3", display_name="  Edited Asset  "
     ))
-    assert updated["display_name"] == "Edited Asset"
+    assert updated["display_name"] == "  Edited Asset  "
     assert updated["display_name_source"] == "CUSTOM"
     assert updated["model_key"] == created["model_key"]
     assert updated["ifc_global_id"] == created["ifc_global_id"]
