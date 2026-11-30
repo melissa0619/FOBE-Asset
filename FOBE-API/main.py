@@ -927,15 +927,28 @@ def verify_mapping(payload: VerificationRequest, x_verification_token: str | Non
 def update_mapping_display_name(payload: DisplayNameUpdate):
     require_mapping_writes_enabled()
     display_name = payload.display_name
-    if not display_name.strip():
-        raise HTTPException(status_code=400, detail="display_name must not be blank")
-    try:
-        return enrich_display_name(mapping_store().update_display_name(
-            payload.model_key, payload.ifc_global_id, display_name
-        ))
-    except (MappingNotFound, MappingAlreadyExists, MappingStoreUnavailable) as error:
-        mapping_error(error)
 
+    if not display_name.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="display_name must not be blank"
+        )
+
+    try:
+        updated = mapping_store().update_display_name(
+            payload.model_key,
+            payload.ifc_global_id,
+            display_name
+        )
+
+        return public_mapping(enrich_display_name(updated))
+
+    except (
+        MappingNotFound,
+        MappingAlreadyExists,
+        MappingStoreUnavailable
+    ) as error:
+        mapping_error(error)
 
 @app.put("/mappings/{model_key}/{ifc_global_id}")
 def update_mapping(model_key: str, ifc_global_id: str, payload: MappingUpdate):
