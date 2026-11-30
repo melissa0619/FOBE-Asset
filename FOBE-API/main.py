@@ -923,7 +923,7 @@ def verify_mapping(payload: VerificationRequest, x_verification_token: str | Non
         mapping_error(error)
 
 
-@app.patch("/mappings/display-name")
+@app.post("/mappings/display-name")
 def update_mapping_display_name(payload: DisplayNameUpdate):
     require_mapping_writes_enabled()
     display_name = payload.display_name

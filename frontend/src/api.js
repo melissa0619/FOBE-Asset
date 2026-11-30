@@ -124,7 +124,7 @@ export function createApiClient({ resolver, isDevelopment = false, fallbackBaseU
       return { blob, filename };
     },
     createMapping: mapping => request('/mappings', { method: 'POST', body: mapping }),
-    updateDisplayName: mapping => request('/mappings/display-name', { method: 'PATCH', body: mapping }),
+    updateDisplayName: mapping => request('/mappings/display-name', { method: 'POST', body: mapping }),
   };
 }
 
