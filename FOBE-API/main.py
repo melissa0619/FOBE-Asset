@@ -251,7 +251,7 @@ async def protect_legacy_mapping_writes(request, call_next):
     path, method = request.url.path, request.method
     if method == 'DELETE' and path.startswith('/mappings/'):
         return JSONResponse(status_code=403, content={'detail': 'Unlinking is disabled until archival is implemented'})
-    protected = (method == 'POST' and path == '/mappings') or (method == 'PATCH' and path == '/mappings/display-name') or (method in {'PUT', 'DELETE'} and path.startswith('/mappings/'))
+    protected = (method == 'POST' and path == '/mappings') or (method == 'POST' and path == '/mappings/display-name') or (method in {'PUT', 'DELETE'} and path.startswith('/mappings/'))
     if protected:
         try:
             require_verification_access(request.headers.get('X-Verification-Token'))

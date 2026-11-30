@@ -32,7 +32,7 @@ FastAPI paths are forwarded under `/api` by Node-RED:
 | POST | `/matching/candidates` | Candidate search; does not create mappings |
 | GET | `/mappings`, `/mappings/status` | Active mappings and a selected identity |
 | POST | `/mappings` | Confirm a mapping with verified snapshots |
-| PATCH | `/mappings/display-name` | Edit presentation name only |
+| POST | `/mappings/display-name` | Edit presentation name only |
 | GET/POST | `/sync/refresh-capability`, `/sync/refresh`, `/sync/refresh/{job_id}` | Capability, request and job polling |
 | POST | `/mappings/check-changes`, `/mappings/verify`, `/mappings/establish-baseline` | Detection and explicit verification |
 | GET | `/mappings/pending-verification`, `/mappings/verification-capability`, `/mappings/management` | Review and baseline context |
