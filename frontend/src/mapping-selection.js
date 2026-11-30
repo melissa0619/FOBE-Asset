@@ -10,6 +10,18 @@ export function mappingForIfc(mappings, modelKey, ifcGlobalId) {
   )) || null;
 }
 
+export function mappingsForSelection(mappings, modelKey, ifcGlobalId) {
+  return (mappings || []).filter(mapping => isConfirmedMapping(mapping)
+    && mapping.ifc_global_id === ifcGlobalId
+    && (modelKey === 'building' || mapping.model_key === modelKey));
+}
+
+export function healthSelectionIdentity(modelKey, globalId, indexes) {
+  if (modelKey !== 'building') return { modelKey, globalId };
+  const matches = [...indexes.entries()].filter(([key, elements]) => key !== 'building' && elements.has(globalId));
+  return matches.length === 1 ? { modelKey: matches[0][0], globalId } : null;
+}
+
 export function mappedIfcDisplayName(mapping, indexedElement) {
   const ifcName = indexedElement?.name;
   const stored = typeof mapping?.display_name === 'string' ? mapping.display_name : '';

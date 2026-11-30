@@ -1,0 +1,15 @@
+Cleanup validation (isolated fixtures unless stated otherwise)
+
+Synchronizer tests: 25 passed.
+FastAPI suite after retiring the legacy gateway: 107 passed, 17 skipped.
+Opt-in Firestore emulator suite: 17 passed (demo emulator project).
+Frontend unit tests: 59 passed.
+Final browser suite: 43 passed, 2 skipped, 1 failed.
+The failure was model-view.spec.cjs: actual viewer loads fragments and locates a mapped element.
+The selected-element inspector remained hidden after Locate in 3D; expected GlobalId was not shown.
+The test is retained.
+The isolated lifecycle end-to-end test passed after retiring gateway-only code;
+the lifecycle uses its own local forwarding fixture.
+Temporary Vite production build: passed, with an existing large-chunk warning.
+
+Sample reports used fictional fixture data and were removed during final cleanup.

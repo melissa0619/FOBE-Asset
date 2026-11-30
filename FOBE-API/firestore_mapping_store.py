@@ -6,11 +6,15 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from datetime import datetime, timezone
 from typing import Any
+from mapping_schema import FIELDS, to_legacy, to_v2
 
 
 COLLECTION_NAME = "ifc_item_mappings"
+HISTORY_COLLECTION = "ifc_item_mapping_history"
+ASSIGNMENT_COLLECTION = "ifc_item_mapping_assignments"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -34,10 +38,23 @@ class MappingAssetAssigned(RuntimeError):
     """Raised when an itemit asset is already actively mapped in a model."""
 
 
+class StaleVerification(RuntimeError):
+    """The review no longer corresponds to the latest checked source state."""
+
+
+class ResolutionNotEligible(RuntimeError):
+    """A mapping cannot be resolved using the requested action."""
+
+
 def mapping_document_id(model_key: str, ifc_global_id: str) -> str:
     """Return a deterministic Firestore-safe ID for the complete identity pair."""
     encoded = json.dumps([model_key, ifc_global_id], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return f"v1_{hashlib.sha256(encoded).hexdigest()}"
+
+
+def assignment_document_id(model_key: str, itemit_item_id: str) -> str:
+    encoded = json.dumps([model_key, itemit_item_id], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return 'a1_' + hashlib.sha256(encoded).hexdigest()
 
 
 def _as_json_value(value: Any) -> Any:
@@ -48,9 +65,35 @@ def _as_json_value(value: Any) -> Any:
 
 def is_active_mapping(mapping: dict[str, Any]) -> bool:
     """Use is_mapped as the authority, with safe support for legacy rows."""
+    mapping = to_legacy(mapping)
     if "is_mapped" in mapping:
         return mapping["is_mapped"] is True
     return mapping.get("mapping_status") == "CONFIRMED"
+
+
+def mapping_lifecycle_id(mapping: dict[str, Any]) -> str | None:
+    mapping = to_legacy(mapping)
+    if mapping.get('mapping_lifecycle_id'): return mapping['mapping_lifecycle_id']
+    created = _as_json_value(mapping.get('created_at'))
+    if not created: return None
+    identity = [mapping.get('model_key'), mapping.get('ifc_global_id'), str(created)]
+    return 'legacy_' + hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def normalize_history(data):
+    if data.get('schema_version') != 2:
+        return data
+    resolution = data.get('resolution') or {}
+    return {'history_id': data.get('history_id'), 'mapping_id': data.get('mapping_id'),
+            'original_mapping': to_legacy(data.get('mapping_snapshot') or {}), **resolution}
+
+
+def history_v2(data):
+    snapshot = data['original_mapping']
+    return {'schema_version': 2, 'history_id': data['history_id'], 'mapping_id': data['mapping_id'],
+            'lifecycle_id': mapping_lifecycle_id(snapshot), 'operation': data['resolution'],
+            'mapping_snapshot': to_v2(snapshot),
+            'resolution': {key: value for key, value in data.items() if key not in {'history_id', 'mapping_id', 'original_mapping'}}}
 
 
 class FirestoreMappingStore:
@@ -64,6 +107,15 @@ class FirestoreMappingStore:
         if self._client is not None:
             return self._client
         try:
+            emulator = os.getenv('FIRESTORE_EMULATOR_HOST')
+            if emulator:
+                project_id = os.getenv('FOBE_FIREBASE_PROJECT_ID', '')
+                if not (emulator.startswith('127.0.0.1:') or emulator.startswith('localhost:')) or not project_id.startswith('demo-'):
+                    raise ValueError('Firestore emulator requires a loopback address and demo- project')
+                from google.auth.credentials import AnonymousCredentials
+                from google.cloud import firestore as cloud_firestore
+                self._client = cloud_firestore.Client(project=project_id, credentials=AnonymousCredentials())
+                return self._client
             import firebase_admin
             from firebase_admin import credentials, firestore
 
@@ -89,6 +141,14 @@ class FirestoreMappingStore:
                 .where("model_key", "==", model_key)
                 .where("itemit_item_id", "==", itemit_item_id))
 
+    def _nested_asset_mappings(self, model_key: str, itemit_item_id: str):
+        return (self.client.collection(COLLECTION_NAME)
+                .where('ifc.model_key', '==', model_key)
+                .where('itemit.asset_id', '==', itemit_item_id))
+
+    def _assignment(self, model_key, itemit_item_id):
+        return self.client.collection(ASSIGNMENT_COLLECTION).document(assignment_document_id(model_key, itemit_item_id))
+
     @staticmethod
     def _transaction_snapshot(transaction, ref):
         """Return one document snapshot across supported Firestore SDK versions.
@@ -110,7 +170,7 @@ class FirestoreMappingStore:
     def _serialize(snapshot) -> dict[str, Any]:
         if not snapshot.exists:
             raise MappingNotFound()
-        data = {key: _as_json_value(value) for key, value in snapshot.to_dict().items()}
+        data = {key: _as_json_value(value) for key, value in to_legacy(snapshot.to_dict()).items()}
         data.pop("document_id", None)
         return data
 
@@ -118,6 +178,25 @@ class FirestoreMappingStore:
     def _timestamps():
         from firebase_admin import firestore
         return firestore.SERVER_TIMESTAMP
+
+    @staticmethod
+    def _mapping_updates(raw, changes):
+        if raw.get('schema_version') != 2:
+            return changes
+        result = {}
+        for name, value in changes.items():
+            if name == 'verified_snapshots' and isinstance(value, dict):
+                for source in ('ifc', 'itemit'):
+                    if source in value:
+                        result[f'{source}.verified_snapshot'] = value[source]
+            elif name in FIELDS:
+                group, field = FIELDS[name]
+                result[f'{group}.{field}'] = value
+            elif name == 'mapping_lifecycle_id':
+                result['lifecycle_id'] = value
+            else:
+                result[f'legacy_fields.{name}'] = value
+        return result
 
     def create(self, mapping: dict[str, Any]) -> dict[str, Any]:
         """Create the sole confirmed mapping for an IFC identity atomically."""
@@ -132,6 +211,7 @@ class FirestoreMappingStore:
             "document_id": ref.id,
             "is_mapped": True,
             "mapping_status": "CONFIRMED",
+            "mapping_lifecycle_id": uuid.uuid4().hex,
             "created_at": self._timestamps(),
             "updated_at": self._timestamps(),
         }
@@ -144,13 +224,17 @@ class FirestoreMappingStore:
                 if is_active_mapping(existing):
                     raise MappingConfirmed()
                 raise MappingAlreadyExists()
-            for assigned in self._transaction_snapshots(
-                transaction, self._asset_mappings(mapping["model_key"], mapping["itemit_item_id"])
-            ):
+            assignment = self._assignment(mapping['model_key'], mapping['itemit_item_id'])
+            owner = self._transaction_snapshot(transaction, assignment)
+            if owner and owner.exists:
+                raise MappingAssetAssigned()
+            for assigned in (self._transaction_snapshots(transaction, self._asset_mappings(mapping["model_key"], mapping["itemit_item_id"])) +
+                             self._transaction_snapshots(transaction, self._nested_asset_mappings(mapping["model_key"], mapping["itemit_item_id"]))):
                 assigned_data = assigned.to_dict() or {}
                 if is_active_mapping(assigned_data):
                     raise MappingAssetAssigned()
-            transaction.create(ref, data)
+            transaction.create(assignment, {'mapping_id': ref.id, 'model_key': mapping['model_key'], 'itemit_item_id': mapping['itemit_item_id']})
+            transaction.create(ref, to_v2(data) if os.getenv('FOBE_SCHEMA_V2_WRITES', '').lower() in {'1', 'true', 'yes'} else data)
 
         try:
             create_if_absent(self.client.transaction())
@@ -180,13 +264,10 @@ class FirestoreMappingStore:
 
     def list(self, model_key: str | None = None, itemit_item_id: str | None = None) -> list[dict[str, Any]]:
         try:
-            query = self.client.collection(COLLECTION_NAME)
-            if model_key:
-                query = query.where("model_key", "==", model_key)
-            if itemit_item_id:
-                query = query.where("itemit_item_id", "==", itemit_item_id)
-            rows = [self._serialize(snapshot) for snapshot in query.stream()]
-            rows = [row for row in rows if is_active_mapping(row)]
+            # Mixed schema requires both representations. Filtering after a
+            # complete collection read avoids silently omitting either form.
+            rows = [self._serialize(snapshot) for snapshot in self.client.collection(COLLECTION_NAME).stream()]
+            rows = [row for row in rows if is_active_mapping(row) and (not model_key or row.get('model_key') == model_key) and (not itemit_item_id or row.get('itemit_item_id') == itemit_item_id)]
             return sorted(rows, key=lambda row: (row["model_key"], row["ifc_global_id"]))
         except Exception as error:
             raise MappingStoreUnavailable("Firestore could not list mappings") from error
@@ -204,7 +285,7 @@ class FirestoreMappingStore:
                 raise MappingNotFound()
             if is_active_mapping(snapshot.to_dict() or {}):
                 raise MappingConfirmed()
-            transaction.update(ref, {**changes, "updated_at": self._timestamps()})
+            transaction.update(ref, self._mapping_updates(snapshot.to_dict() or {}, {**changes, "updated_at": self._timestamps()}))
 
         try:
             update_if_mutable(self.client.transaction())
@@ -226,7 +307,8 @@ class FirestoreMappingStore:
                 raise MappingNotFound()
             if not is_active_mapping(snapshot.to_dict() or {}):
                 raise MappingAlreadyExists("Only confirmed mappings support display names")
-            transaction.update(ref, {"display_name": display_name, "display_name_source": "CUSTOM", "updated_at": self._timestamps()})
+            raw = snapshot.to_dict() or {}; data = to_legacy(raw)
+            transaction.update(ref, self._mapping_updates(raw, {"display_name": display_name, "display_name_source": "CUSTOM", "updated_at": self._timestamps(), 'verification_version': data.get('verification_version', 0) + 1}))
 
         try:
             update_name(self.client.transaction())
@@ -235,6 +317,210 @@ class FirestoreMappingStore:
             raise
         except Exception as error:
             raise MappingStoreUnavailable("Firestore could not update the display name") from error
+
+    def check_verification(self, model_key, ifc_global_id, latest, available, expected_version=None, index_bundle=None):
+        from firebase_admin import firestore
+        from mapping_change_detection import compare_sources, source_revision
+        ref = self._doc(model_key, ifc_global_id)
+        now = datetime.now(timezone.utc).isoformat()
+
+        @firestore.transactional
+        def check(transaction):
+            snapshot = self._transaction_snapshot(transaction, ref)
+            if not snapshot or not snapshot.exists:
+                raise MappingNotFound()
+            raw = snapshot.to_dict() or {}; data = to_legacy(raw)
+            if not is_active_mapping(data):
+                raise MappingConfirmed('Mapping is no longer active')
+            if data.get('verification_version', 0) != expected_version:
+                raise StaleVerification('Mapping was checked or verified concurrently; retry the check')
+            previous_status = data.get('review_status') or data.get('verification_status')
+            result = compare_sources(data.get('verified_snapshots'), latest, available, previous_status)
+            if result['unavailable']:
+                for source in result['unavailable']:
+                    result['changes'].extend(change for change in data.get('detected_changes', []) if change.get('source') == source)
+                    if source in (data.get('detected_sources') or {}):
+                        result['latest'][source] = data['detected_sources'][source]
+                missing = {change.get('source') for change in result['changes'] if change.get('type') == 'DELETED'}
+                if missing == {'ifc', 'itemit'}:
+                    result['status'] = 'BOTH_DELETED'
+                elif missing:
+                    result['status'] = f"{next(iter(missing)).upper()}_DELETED"
+                elif result['changes']:
+                    result['status'] = 'PENDING_VERIFICATION'
+            revision = source_revision({'latest': result['latest'], 'available': available})
+            changes = {'verification_status': result['status'], 'detected_sources': result['latest'],
+                       'detected_changes': result['changes'], 'unavailable_sources': result['unavailable'],
+                       'source_revision': revision, 'last_checked_at': now,
+                       'verification_version': data.get('verification_version', 0) + 1}
+            if index_bundle is not None:
+                changes['ifc_index_revision'] = index_bundle.get('revision')
+                changes['ifc_index_retrieved_at'] = index_bundle.get('retrieved_at')
+            if result['status'] == 'UNABLE_TO_VERIFY':
+                changes['review_status'] = previous_status
+            else:
+                changes['review_status'] = result['status']
+                restored = list(data.get('restored_sources') or [])
+                previously_missing = {'IFC_DELETED': ['ifc'], 'ITEMIT_DELETED': ['itemit'], 'BOTH_DELETED': ['ifc', 'itemit']}.get(previous_status, [])
+                for source in previously_missing:
+                    if isinstance(result['latest'].get(source), dict) and source not in restored:
+                        restored.append(source)
+                changes['restored_sources'] = restored
+            if revision != data.get('source_revision') or result['status'] != data.get('verification_status'):
+                changes['detected_at'] = now
+            transaction.update(ref, self._mapping_updates(raw, changes))
+        try:
+            check(self.client.transaction())
+            return self.get(model_key, ifc_global_id)
+        except (MappingNotFound, MappingConfirmed, StaleVerification):
+            raise
+        except Exception as error:
+            raise MappingStoreUnavailable('Firestore could not check mapping changes') from error
+
+    def verify_sources(self, model_key, ifc_global_id, revision, current_revision, actor, *, initial_sources=None, expected_version=None, expected_lifecycle=None):
+        from firebase_admin import firestore
+        ref = self._doc(model_key, ifc_global_id)
+        now = datetime.now(timezone.utc).isoformat()
+
+        @firestore.transactional
+        def verify(transaction):
+            snapshot = self._transaction_snapshot(transaction, ref)
+            if not snapshot or not snapshot.exists:
+                raise MappingNotFound()
+            raw = snapshot.to_dict() or {}; data = to_legacy(raw)
+            if not is_active_mapping(data) or revision != current_revision:
+                raise StaleVerification('Sources or mapping changed; check changes again')
+            if initial_sources is not None:
+                existing = data.get('verified_snapshots') or {}
+                if mapping_lifecycle_id(data) != expected_lifecycle or data.get('verification_version', 0) != expected_version or all(isinstance(existing.get(key), dict) for key in ('ifc', 'itemit')):
+                    raise StaleVerification('Mapping changed or already has a baseline')
+            elif revision != data.get('source_revision'):
+                raise StaleVerification('Sources or mapping changed; check changes again')
+            if initial_sources is None and data.get('verification_status') not in {'PENDING_VERIFICATION', 'BASELINE_REQUIRED'}:
+                raise StaleVerification('Mapping is not eligible for verification')
+            sources = initial_sources if initial_sources is not None else data.get('detected_sources') or {}
+            if any(not isinstance(sources.get(key), dict) for key in ('ifc', 'itemit')):
+                raise StaleVerification('Both sources must be available for verification')
+            history = list(data.get('verification_history') or [])
+            history.append({'action': 'BASELINE_VERIFIED' if initial_sources is not None or data.get('verification_status') == 'BASELINE_REQUIRED' else 'VERIFIED',
+                            'at': now, 'actor': actor, 'revision': revision,
+                            'previous_verified_snapshots': data.get('verified_snapshots'),
+                            'verified_snapshots': sources, 'changes': data.get('detected_changes', [])})
+            transaction.update(ref, self._mapping_updates(raw, {'verified_snapshots': sources, 'verification_status': 'VERIFIED',
+                                     'review_status': 'VERIFIED', 'detected_changes': [], 'restored_sources': [], 'last_verified_at': now, 'verification_history': history,
+                                     'verification_version': data.get('verification_version', 0) + 1}))
+        try:
+            verify(self.client.transaction())
+            return self.get(model_key, ifc_global_id)
+        except (MappingNotFound, StaleVerification):
+            raise
+        except Exception as error:
+            raise MappingStoreUnavailable('Firestore could not verify mapping changes') from error
+
+    def get_resolution(self, operation_id, fingerprint):
+        ref = self.client.collection(HISTORY_COLLECTION).document(hashlib.sha256(operation_id.encode()).hexdigest())
+        try:
+            snapshot = ref.get()
+            if not snapshot.exists: return None
+            data = normalize_history(snapshot.to_dict() or {})
+            if data.get('request_fingerprint') != fingerprint:
+                raise StaleVerification('Operation identifier was already used for another request')
+            return data['result']
+        except StaleVerification:
+            raise
+        except Exception as error:
+            raise MappingStoreUnavailable('Firestore could not retrieve the resolution') from error
+
+    def list_history(self):
+        try:
+            return [{key: _as_json_value(value) for key, value in normalize_history(snapshot.to_dict() or {}).items()} for snapshot in self.client.collection(HISTORY_COLLECTION).stream()]
+        except Exception as error:
+            raise MappingStoreUnavailable('Firestore could not retrieve mapping history') from error
+
+    def resolve_mapping(self, *, model_key, ifc_global_id, revision, expected_version, expected_lifecycle, reason,
+                        operation_id, fingerprint, replacement=None):
+        """Archive and unlink or replace in one transaction; all source values are server-supplied."""
+        from firebase_admin import firestore
+        ref = self._doc(model_key, ifc_global_id)
+        archive_ref = self.client.collection(HISTORY_COLLECTION).document(hashlib.sha256(operation_id.encode()).hexdigest())
+        now = datetime.now(timezone.utc)
+
+        @firestore.transactional
+        def resolve(transaction):
+            archive = self._transaction_snapshot(transaction, archive_ref)
+            if archive and archive.exists:
+                prior = normalize_history(archive.to_dict() or {})
+                if prior.get('request_fingerprint') != fingerprint:
+                    raise StaleVerification('Operation identifier was already used for another request')
+                return prior['result']
+            snapshot = self._transaction_snapshot(transaction, ref)
+            if not snapshot or not snapshot.exists: raise MappingNotFound()
+            old_raw = snapshot.to_dict() or {}; old = to_legacy(old_raw)
+            if not is_active_mapping(old) or not mapping_lifecycle_id(old) or mapping_lifecycle_id(old) != expected_lifecycle or old.get('source_revision') != revision or old.get('verification_version', 0) != expected_version:
+                raise StaleVerification('Mapping or source revision changed; review again')
+            state = old.get('verification_status')
+            if replacement and (state not in {'ITEMIT_DELETED', 'IFC_DELETED', 'BOTH_DELETED'} or old.get('unavailable_sources')):
+                raise ResolutionNotEligible('Only confirmed source deletions can be resolved')
+            if replacement and state not in {'ITEMIT_DELETED', 'IFC_DELETED'}:
+                raise ResolutionNotEligible('Replacement requires exactly one deleted source')
+            old_assignment = self._assignment(model_key, old['itemit_item_id'])
+            old_owner = self._transaction_snapshot(transaction, old_assignment)
+            if old_owner and old_owner.exists and (old_owner.to_dict() or {}).get('mapping_id') != ref.id:
+                raise MappingAssetAssigned('Existing assignment ownership is inconsistent')
+            target = new_assignment = new_owner = None
+            if replacement:
+                target = self._doc(replacement['model_key'], replacement['ifc_global_id'])
+                if state == 'ITEMIT_DELETED' and (target.id != ref.id or replacement['itemit_item_id'] == old['itemit_item_id']):
+                    raise ResolutionNotEligible('Replacement must retain the IFC identity and change the asset')
+                if state == 'IFC_DELETED' and (target.id == ref.id or replacement['itemit_item_id'] != old['itemit_item_id']):
+                    raise ResolutionNotEligible('Replacement must retain the asset and change the IFC identity')
+                if target.id != ref.id:
+                    target_snapshot = self._transaction_snapshot(transaction, target)
+                    if target_snapshot and target_snapshot.exists: raise MappingAlreadyExists()
+                new_assignment = self._assignment(replacement['model_key'], replacement['itemit_item_id'])
+                new_owner = self._transaction_snapshot(transaction, new_assignment)
+                if new_owner and new_owner.exists and (new_owner.to_dict() or {}).get('mapping_id') != ref.id:
+                    raise MappingAssetAssigned()
+                for assigned in (self._transaction_snapshots(transaction, self._asset_mappings(replacement['model_key'], replacement['itemit_item_id'])) + self._transaction_snapshots(transaction, self._nested_asset_mappings(replacement['model_key'], replacement['itemit_item_id']))):
+                    if assigned.id != ref.id and is_active_mapping(assigned.to_dict() or {}): raise MappingAssetAssigned()
+            result = {'operation_id': operation_id, 'resolution': 'REMAP' if replacement else 'UNLINK',
+                      'history_id': archive_ref.id, 'original_mapping_id': ref.id,
+                      'replacement_mapping_id': target.id if target else None}
+            archive_data = {'history_id': archive_ref.id, 'request_fingerprint': fingerprint,
+                                            'mapping_id': ref.id, 'original_mapping': old,
+                                            'resolution': result['resolution'], 'reason': reason,
+                                            'pending_review_outcome': 'CLOSED_BY_UNMAPPING' if not replacement and old.get('verification_status', 'BASELINE_REQUIRED') != 'VERIFIED' else None,
+                                            'resolved_at': now, 'actor': 'internal-maintenance',
+                                            'replacement_mapping_id': result['replacement_mapping_id'],
+                                            'replacement_relationship': ({key: replacement[key] for key in ('model_key', 'ifc_global_id', 'itemit_item_id', 'display_name')} if replacement else None), 'result': result}
+            nested_archive = history_v2(archive_data)
+            if old_raw.get('schema_version') == 2:
+                nested_archive['mapping_snapshot'] = old_raw
+            transaction.create(archive_ref, nested_archive if os.getenv('FOBE_SCHEMA_V2_WRITES', '').lower() in {'1', 'true', 'yes'} else archive_data)
+            if old_owner and old_owner.exists and (not new_assignment or old_assignment.id != new_assignment.id): transaction.delete(old_assignment)
+            if replacement:
+                if not new_owner or not new_owner.exists:
+                    transaction.create(new_assignment, {'mapping_id': target.id, 'model_key': replacement['model_key'], 'itemit_item_id': replacement['itemit_item_id']})
+                elif (new_owner.to_dict() or {}).get('mapping_id') != target.id:
+                    transaction.update(new_assignment, {'mapping_id': target.id})
+                new_data = {**replacement, 'mapping_id': target.id, 'document_id': target.id,
+                            'mapping_lifecycle_id': uuid.uuid4().hex,
+                            'mapping_status': 'CONFIRMED', 'is_mapped': True, 'created_at': now, 'updated_at': now,
+                            'verification_version': 0, 'verification_status': 'VERIFIED', 'last_verified_at': now.isoformat(),
+                            'verification_history': [], 'resolution_history_id': archive_ref.id}
+                replacement_data = to_v2(new_data) if os.getenv('FOBE_SCHEMA_V2_WRITES', '').lower() in {'1', 'true', 'yes'} else new_data
+                if target.id == ref.id: transaction.set(ref, replacement_data)
+                else: transaction.delete(ref); transaction.create(target, replacement_data)
+            else:
+                transaction.delete(ref)
+            return result
+
+        try:
+            return resolve(self.client.transaction())
+        except (MappingNotFound, StaleVerification, ResolutionNotEligible, MappingAlreadyExists, MappingAssetAssigned):
+            raise
+        except Exception as error:
+            raise MappingStoreUnavailable('Firestore could not resolve mapping; no partial change was applied') from error
 
     def delete(self, model_key: str, ifc_global_id: str) -> None:
         """Hard-delete an active mapping so its IFC element can be remapped."""
