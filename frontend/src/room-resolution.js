@@ -19,3 +19,7 @@ export function roomLabel(modelKey) {
   const room = registry.find(entry => entry.modelKey === modelKey);
   return room ? `${room.locationAliases[0]} (${room.roomCode})` : '';
 }
+export function effectiveRoom(activeModelKey, modelFilterKey) {
+  const modelKey = activeModelKey || modelFilterKey;
+  return modelKey && roomLabel(modelKey) ? modelKey : null;
+}
