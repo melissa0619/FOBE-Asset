@@ -1,7 +1,7 @@
 import './style.css';
 import './shared-components.css';
 import { createMapping, getRooms, getAsset, getAssets, getCollections, getMappingStatus, getMappings, updateDisplayName, getHealth, refreshCapability, startRefresh, getRefreshStatus, verificationCapability, getPendingVerification, getUnmappedChanges, verifyMapping, resolutionCapability, unlinkMapping, remapMapping, getMappingManagement, establishBaseline } from './api.js';
-import { configureRooms, roomLabel, resolveRoom, roomCompatibility } from './room-resolution.js';
+import { configureRooms, effectiveRoom, roomLabel, resolveRoom, roomCompatibility } from './room-resolution.js';
 import { runRefresh } from './refresh-workflow.js';
 import { setupChangeReview } from './change-review-ui.js';
 import { isExcludedIfcEntity, loadIfcIndexes, resolveMappingIdentity, shouldDisplayIfcInMappingList } from './ifc-index.js';
@@ -171,7 +171,10 @@ function renderDisplayName() {
   document.getElementById('display-name-value').textContent = mappingDisplayName(mapped, state.selectedIfc);
   if (state.editingDisplayName) document.getElementById('display-name-input').value = mapped.display_name || '';
 }
-function elementsForCurrentModel() { return state.indexes.get(els.model.value)?.elements || []; }
+function elementsForCurrentModel() {
+  if (els.model.value) return state.indexes.get(els.model.value)?.elements || [];
+  return [...state.indexes.entries()].filter(([key]) => key !== 'building').flatMap(([, index]) => index.elements);
+}
 function eligibleIfc(element) {
   const scope = els['ifc-scope'].value; const mapped = isConfirmed(element);
   // Confirmed legacy mappings remain inspectable. All other excluded IFC
@@ -205,9 +208,10 @@ function renderIfcList() {
   if (!elements.length) els['ifc-list'].textContent = 'No IFC elements match the current filters.';
 }
 function collectionNames(asset) { return asset.collection_memberships || asset.collections || []; }
+function currentInventoryRoom() { return effectiveRoom(identity(state.selectedIfc)?.modelKey, els.model.value); }
 function assetMatches(asset) {
   const query = els['asset-query'].value.trim().toLowerCase();
-  const room = identity(state.selectedIfc)?.modelKey;
+  const room = currentInventoryRoom();
   if (room && roomCompatibility(room, asset.current_location) !== 'same') return false;
   if (query && ![asset.name, asset.serial].some(value => String(value || '').toLowerCase().includes(query))) return false;
   if (!room && els.location.value && locationKey(asset.current_location) !== els.location.value) return false;
@@ -221,13 +225,13 @@ function renderAssets() {
   if (state.assetsError && !state.assetsLoaded) { els['asset-list'].replaceChildren(); const error = document.createElement('div'); error.className = 'load-error'; error.append(document.createTextNode('Unable to load ItemIT assets.'), retryButton('ItemIT assets', () => void refreshData({ announce: false }))); els['asset-list'].append(error); els['asset-count'].textContent = 'Unavailable'; els.page.textContent = ''; els.previous.disabled = true; els.next.disabled = true; return; }
   const assets = state.assets.filter(assetMatches); const totalPages = Math.max(1, Math.ceil(assets.length / PAGE_SIZE)); state.page = Math.min(state.page, totalPages - 1); const pageAssets = assets.slice(state.page * PAGE_SIZE, (state.page + 1) * PAGE_SIZE);
   els['asset-list'].replaceChildren(); els['asset-count'].textContent = `${assets.length} available`; els.page.textContent = `Page ${state.page + 1} of ${totalPages}`; els.previous.disabled = state.page === 0; els.next.disabled = state.page >= totalPages - 1;
-  const showLocationFilter = !identity(state.selectedIfc)?.modelKey;
+  const showLocationFilter = !currentInventoryRoom();
   const assetFilterActive = Boolean(els['asset-query'].value || (showLocationFilter && els.location.value) || els.collection.value || els['asset-status'].value); els['clear-asset-filters'].hidden = !assetFilterActive; els['active-filters'].textContent = assetFilterActive ? [showLocationFilter && els.location.value && `Location: ${els.location.options[els.location.selectedIndex].text}`, els.collection.value && `Collection: ${els.collection.options[els.collection.selectedIndex].text}`, els['asset-status'].value && `State: ${els['asset-status'].value}`].filter(Boolean).join(' · ') : '';
   for (const asset of pageAssets) {
     const linked = state.mappings.find(mapping => mapping.itemit_item_id === asset.id); const review = pendingReviews.find(row => row.itemit_item_id === asset.id); const reserved = state.batch.find(entry => entry.asset?.id === asset.id && keyOf(entry.element) !== keyOf(state.selectedIfc)); const button = document.createElement('button'); button.type = 'button'; button.className = 'list-row'; button.classList.toggle('selected', asset.id === state.selectedAsset?.id); button.disabled = Boolean(linked || reserved || state.isSubmitting); const label = review ? 'Awaiting review' : linked ? `Confirmed · ${linked.model_key}:${linked.ifc_global_id}` : reserved ? 'Assigned in this batch' : 'Not mapped'; const badgeClass = linked ? 'status-confirmed' : reserved ? 'status-assigned' : 'status-unmapped'; const shownAsset = linked ? (verifiedItemitAsset(linked) || { id: asset.id }) : asset; button.innerHTML = `<strong>${escape(text(shownAsset.name))}</strong><span>Serial: <code>${escape(text(shownAsset.serial))}</code> · ${escape(text(shownAsset.current_location))}</span><em class="status-badge ${badgeClass}">${escape(label)}</em>`; button.addEventListener('click', () => selectAsset(asset)); els['asset-list'].append(button);
   }
   if (!pageAssets.length) {
-    const room = identity(state.selectedIfc)?.modelKey;
+    const room = currentInventoryRoom();
     const availableInRoom = room && state.assets.some(asset => roomCompatibility(room, asset.current_location) === 'same' && asset.is_active !== false && !state.mappings.some(mapping => isActiveMapping(mapping) && mapping.itemit_item_id === asset.id) && !state.batch.some(entry => entry.asset?.id === asset.id && keyOf(entry.element) !== keyOf(state.selectedIfc)));
     els['asset-list'].textContent = room && !availableInRoom ? 'No available assets in this room.' : 'No assets match your search or filters.';
   }
@@ -262,7 +266,7 @@ function renderBatch() {
 }
 function render() {
   const single = state.mode === 'single'; const hasIfc = Boolean(state.selectedIfc); const hasAsset = Boolean(state.selectedAsset); const showPairPreview = single && (hasIfc || hasAsset);
-  const room = identity(state.selectedIfc)?.modelKey;
+  const room = currentInventoryRoom();
   document.getElementById('asset-room').textContent = room ? roomLabel(room) : '';
   els.location.closest('label').hidden = Boolean(room);
   if (room && els.location.value && els.location.value !== room) { els.location.value = ''; selectControls.location.refresh(); }
@@ -465,7 +469,7 @@ async function loadIfcData({ refresh = false } = {}) {
     const currentModel = els.model.value;
     state.indexes = indexes; state.ifcLoaded = true; restoreIfcSelections(indexes);
     const mappingModels = manifest.models.filter(model => model.key !== 'building');
-    els.model.replaceChildren();
+    els.model.replaceChildren(new Option('All models', ''));
     for (const model of mappingModels) els.model.add(new Option(model.name || model.key, model.key));
     if ([...els.model.options].some(option => option.value === currentModel)) els.model.value = currentModel;
     els['index-state'].textContent = `${mappingModels.length} mapping models · Indexed ${formatIndexedAt(manifest.generatedAt)}`;
@@ -590,7 +594,7 @@ async function preselectRequestedIfc() {
   window.history.replaceState({}, '', url);
 }
 async function start() {
-  try { const result = await getRooms(); configureRooms(result.rooms); } catch { roomConfigurationNotice.textContent = 'Room information is unavailable. New mappings are disabled.'; roomConfigurationNotice.hidden = false; }
+  try { const result = await getRooms(); configureRooms(result.rooms); render(); } catch { roomConfigurationNotice.textContent = 'Room information is unavailable. New mappings are disabled.'; roomConfigurationNotice.hidden = false; }
   try { maintenanceAuthorized = Boolean((await verificationCapability()).can_verify); } catch { maintenanceAuthorized = false; }
   try { resolutionAllowed = Boolean((await resolutionCapability()).can_unlink); } catch { resolutionAllowed = false; }
   if (!maintenanceAuthorized) message('Read-only mode: mapping writes are disabled or the API is unavailable.', '');

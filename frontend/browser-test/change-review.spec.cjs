@@ -59,6 +59,44 @@ async function installMocks(page, internal, options = {}) {
   return { count: () => verifications, rows: () => rows, setRows: value => { rows = value; }, created: () => created, edited: () => edited, resolutions: () => resolutions, refreshStarts: () => refreshStarts, pendingReads: () => pendingReads, releaseWait };
 }
 
+test('all models show initially and specific models filter both inventories', async ({ page }) => {
+  await installMocks(page, true, { unmapped: true, extraAssets: [
+    { id: 'black', name: 'Black item', current_location: 'Black Box, D108C', is_active: true },
+    { id: 'white', name: 'White item', current_location: 'White Box, D108G', is_active: true },
+    { id: 'research', name: 'Research item', current_location: 'Research Room, D108B', is_active: true }
+  ] });
+  await page.goto(base + 'asset-mapping.html');
+  await expect(page.locator('#index-state')).toContainText('4 mapping models');
+  await expect(page.locator('#model')).toHaveValue('');
+  await expect(page.locator('#asset-list')).toContainText('Asset');
+  await expect(page.locator('#asset-list')).toContainText('Black item');
+  const allCount = Number((await page.locator('#ifc-count').innerText()).split(' ')[0]);
+  await page.locator('#model').selectOption('foyer', { force: true });
+  const foyerCount = Number((await page.locator('#ifc-count').innerText()).split(' ')[0]);
+  expect(allCount).toBeGreaterThan(foyerCount);
+  for (const [key, name] of [['black', 'Black item'], ['white', 'White item'], ['research', 'Research item'], ['foyer', 'Asset']]) {
+    await page.locator('#model').selectOption(key, { force: true });
+    await expect(page.locator('#asset-list')).toContainText(name);
+  }
+  await page.locator('#model').evaluate(el => { el.add(new Option('Building Overview', 'building')); el.value = 'building'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+  await expect(page.locator('#asset-list')).toContainText('Black item');
+  await expect(page.locator('#asset-list')).toContainText('White item');
+});
+
+test('room filtering applies after a delayed registry response', async ({ page }) => {
+  await installMocks(page, true, { unmapped: true, extraAssets: [{ id: 'black', name: 'Black item', current_location: 'Black Box, D108C', is_active: true }] });
+  let release; const waiting = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/rooms', async route => { await waiting; await route.fulfill({ json: JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../config/rooms.json'), 'utf8').replace(/^\uFEFF/, '')) }); });
+  await page.goto(base + 'asset-mapping.html');
+  release();
+  await expect(page.locator('#index-state')).toContainText('4 mapping models');
+  await expect(page.locator('#model')).toHaveValue('');
+  await expect(page.locator('#asset-list')).toContainText('Asset');
+  await expect(page.locator('#asset-list')).toContainText('Black item');
+  await page.locator('#model').selectOption('foyer', { force: true });
+  await expect(page.locator('#asset-list')).not.toContainText('Black item');
+});
+
 test('selected IFC enforces room eligibility independently of location filter', async ({ page }) => {
   await installMocks(page, true, { unmapped: true, extraAssets: [
     { id: 'wrong-room', name: 'Wrong room', current_location: 'D108C, Black Box', is_active: true },
@@ -68,8 +106,10 @@ test('selected IFC enforces room eligibility independently of location filter', 
   await expect(page.locator('#ifc-list .list-row').first()).toBeVisible({ timeout: 60000 });
   await page.locator('#asset-filter-toggle').click();
   const location = page.locator('#location');
+  await page.locator('#model').evaluate(el => { el.add(new Option('Building Overview', 'building')); el.value = 'building'; el.dispatchEvent(new Event('change', { bubbles: true })); });
   await expect(location.locator('..').locator('..')).toBeVisible();
   await location.selectOption('black', { force: true });
+  await page.locator('#model').selectOption('foyer', { force: true });
   await page.locator('#ifc-list .list-row').first().click();
   await expect(location.locator('..').locator('..')).toBeHidden();
   await expect(location).toHaveValue('');
@@ -88,6 +128,7 @@ test('selected IFC enforces room eligibility independently of location filter', 
   await page.locator('#clear-asset-filters').click();
   await expect(page.locator('#asset-list')).not.toContainText('Wrong room');
   await page.locator('#clear-batch').click();
+  await page.locator('#model').selectOption('building', { force: true });
   await expect(location.locator('..').locator('..')).toBeVisible();
 });
 
@@ -114,6 +155,9 @@ test('batch retains assignments when switching rooms', async ({ page }) => {
   await expect(page.locator('.queue-row').first()).toContainText('Asset');
   await expect(page.locator('#asset-list')).toContainText('Black asset');
   await expect(page.locator('#asset-list')).not.toContainText('serial · D108, Foyer');
+  await page.locator('.queue-row').first().locator('.queue-select').click();
+  await expect(page.locator('#asset-room')).toContainText('Foyer');
+  await expect(page.locator('#asset-list')).not.toContainText('Black asset');
 });
 
 test('room mismatch is visible and cannot be verified', async ({ page }) => {
@@ -815,7 +859,7 @@ test('confirmed IFC elements are reference only in batch and manageable in singl
   });
   await page.goto(base + 'asset-mapping.html');
   const source = page.locator('#ifc-list .list-row').first(); await expect(source).toBeVisible();
-  const globalId = await source.locator('code').innerText(); const model = await page.locator('#model').inputValue();
+  const globalId = await source.locator('code').innerText(); const model = (await page.locator('#model').inputValue()) || 'foyer';
   selected = { model_key: model, ifc_global_id: globalId, itemit_item_id: 'fixture-asset', mapping_status: 'CONFIRMED', is_mapped: true, display_name: 'Saved name', ifc_verified_available: true, itemit_verified_available: true, ifc_name: 'Verified IFC', ifc_type: 'IFCFURNISHINGELEMENT', itemit_name: 'Asset', itemit_serial: 'serial' };
   await page.locator('#refresh-data').click(); await expect(page.locator('#refresh-data')).toBeEnabled();
   await page.locator('#mapping-review-view').click();
@@ -857,7 +901,7 @@ test('confirmed Mapping Review displays a pending review indicator', async ({ pa
   await page.route('**/api/mappings/pending-verification', route => route.fulfill({ json: review ? [review] : [] }));
   await page.goto(base + 'asset-mapping.html');
   const source = page.locator('#ifc-list .list-row').first(); await expect(source).toBeVisible();
-  review = { model_key: await page.locator('#model').inputValue(), ifc_global_id: await source.locator('code').innerText(), itemit_item_id: 'fixture-asset', verification_status: 'PENDING_VERIFICATION', detected_changes: [] };
+  review = { model_key: (await page.locator('#model').inputValue()) || 'foyer', ifc_global_id: await source.locator('code').innerText(), itemit_item_id: 'fixture-asset', verification_status: 'PENDING_VERIFICATION', detected_changes: [] };
   await source.click(); await expect(page.locator('#display-name-view')).toBeVisible();
   await page.locator('#change-review-view').click(); await page.locator('#mapping-review-view').click();
   await expect(page.locator('#mapping-pending-review')).toHaveText('Awaiting review'); await expect(page.locator('#mapping-pending-review')).toBeVisible();
@@ -875,7 +919,7 @@ test('confirmed Mapping Review keeps verified values until verification', async 
   await page.route('**/api/mappings', route => route.request().method() === 'GET' ? route.fulfill({ json: mapping ? [mapping] : [] }) : route.fallback());
   await page.goto(base + 'asset-mapping.html');
   const source = page.locator('#ifc-list .list-row').first(); await expect(source).toBeVisible();
-  const guid = await source.locator('code').innerText(); const model = await page.locator('#model').inputValue();
+  const guid = await source.locator('code').innerText(); const model = (await page.locator('#model').inputValue()) || 'foyer';
   mapping = { model_key: model, ifc_global_id: guid, itemit_item_id: 'fixture-asset', mapping_status: 'CONFIRMED', is_mapped: true, display_name: 'Custom mapping', ifc_verified_available: true, itemit_verified_available: true, ifc_name: 'Verified IFC', ifc_type: 'IFCFURNISHINGELEMENT', ifc_description: 'Verified description', itemit_name: 'Verified item', itemit_serial: 'OLD' };
   pending = [{ ...mapping, verification_status: 'PENDING_VERIFICATION', source_revision: 'revision', detected_sources: { ifc: { ifc_name: 'Latest IFC' }, itemit: { name: 'Latest item', current_location: 'D108, Foyer' } }, detected_changes: [{ source: 'ifc', field: 'ifc_description', type: 'MODIFIED', previous: 'Verified description', latest: 'Latest description' }] }];
   await page.locator('#refresh-data').click(); await expect(page.locator('#refresh-data')).toBeEnabled();
