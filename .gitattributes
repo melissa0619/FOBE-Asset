@@ -1,2 +1,6 @@
+# Preserve IFC index line endings for SHA256 validation
 public/ifc-index/*.json text eol=lf
 ifc-index/*.json text eol=lf
+worker.mjs text eol=lf
+scripts/install_startup_task.bat text eol=crlf
+scripts/install_startup_task.ps1 text eol=crlf

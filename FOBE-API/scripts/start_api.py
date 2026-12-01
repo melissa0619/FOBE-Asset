@@ -24,7 +24,7 @@ LOG_DIR = PROJECT_DIR / "logs"
 DEFAULT_DB = PROJECT_DIR.parent / "data" / "asset_sync.db"
 
 HOST = os.getenv("FOBE_API_HOST", "127.0.0.1")
-PORT = int(os.getenv("FOBE_API_PORT", "8000"))
+PORT = int(os.getenv("FOBE_API_PORT", "8001"))
 
 
 def configure_logging() -> None:

@@ -17,7 +17,7 @@ The synchronizer creates its SQLite database on an authorized initial run: `.\.v
 
 ## Local application
 
-Start FastAPI with `.\.venv\Scripts\python.exe .\FOBE-API\scripts\start_api.py`. `FOBE_API_HOST` and `FOBE_API_PORT` default to `127.0.0.1` and `8000`. Start the separately maintained Node-RED flow, normally on port `1880`, and make its upstream port match FastAPI. Verify `/health` directly and `/api/health` through Node-RED. Then run `npm run dev` and open `/AssetManagement/`; Asset Mapping is `/AssetManagement/asset-mapping.html`.
+Start FastAPI with `.\.venv\Scripts\python.exe .\FOBE-API\scripts\start_api.py`. `FOBE_API_HOST` and `FOBE_API_PORT` default to `127.0.0.1` and `8001`; set `FOBE_API_PORT=8000` in the root `.env` for personal development. Start the separately maintained Node-RED flow, normally on port `1880`, and make its upstream port match FastAPI. Verify `/health` directly and `/api/health` through Node-RED. Then run `npm run dev` and open `/AssetManagement/`; Asset Mapping is `/AssetManagement/asset-mapping.html`.
 
 These are personal development defaults, not proof of the FOBE workstation's configuration. On the deployment workstation, confirm the FastAPI and Node-RED ports, upstream forwarding, proxy-server authentication and CORS, and Cloudflare ingress and tunnel-log ownership with the teammate responsible for those components. Do not assume the external proxy authenticates users.
 
@@ -56,7 +56,7 @@ The example uses safe defaults and comments out optional paths and deployment-on
 | `FOBE_PUBLISHED_IFC_INDEX_URL` | `load_verification_bundle`: remote published verification bundle | Unset; optional; the local bundle override takes precedence. Excel export reads a local bundle. |
 | `IFC_SOURCE_DIR` | `scripts/generate-ifc-index.mjs`, `main`: IFC source directory | `<repository>/ifc-source`; optional override. |
 | `IFC_INDEX_OUTPUT_DIR` | `scripts/generate-ifc-index.mjs`, module initialization: output directory | `<working directory>/public/ifc-index`; optional for controlled publishing. |
-| `FOBE_API_HOST`, `FOBE_API_PORT` | `FOBE-API/scripts/start_api.py`: Windows API bind address and port | `127.0.0.1`, `8000`; optional. |
+| `FOBE_API_HOST`, `FOBE_API_PORT` | `FOBE-API/scripts/start_api.py`: Windows API bind address and port | `127.0.0.1`, `8001`; set `8000` for local development. |
 | `FOBE_NODE_RED_TARGET` | `vite.config.js`: local `/api` proxy target | `http://127.0.0.1:1880`; optional and development-only. |
 | `GITHUB_TOKEN`, `REPO_OWNER`, `REPO_NAME` | `scripts/watch-tunnel.cjs`, `start`: publish runtime config | Unset; required for watcher GitHub publication. |
 | `GITHUB_BRANCH` | watcher `start`: target branch | `main`; optional. |
@@ -109,15 +109,17 @@ The separate legacy maintenance gateway has been retired. The legacy SQLite-to-F
 
 The `FOBE Asset Management` startup task is designed to run `scripts\start_all.bat` in the foreground. It was observed running on the personal development computer; this does not confirm installation or acceptance on the FOBE workstation. Its controller supervises the existing FastAPI launcher and tunnel watcher; Node-RED and Cloudflare remain the teammate's responsibility. The controller uses Monday 04:00 Asia/Kuala_Lumpur and reads the existing `sync_runs` completion marker to satisfy the latest due occurrence. Successful manual synchronization after the due time can satisfy it. It does not use seven days after the last run. The existing itemit lock and `run_sync.cmd` remain in use. No new scheduling environment variables are required.
 
+The deployment branch also supplies `scripts\install_startup_task.bat`, which directly registers an ONLOGON task and is not a preview. The separate `FOBE-API\scripts\install_sync_task.ps1` registers a weekly task; do not run it alongside the controller schedule without first resolving duplicate ownership. Neither script was executed during the merge.
+
 Preview only, without changing Task Scheduler:
 
 ```powershell
-.\scripts\install_startup_task.bat
+.\scripts\install_startup_task.ps1
 ```
 
 Before installation, export the existing `FOBE API Server` and `FOBE Asset Synchronization` tasks using Task Scheduler and identify the existing watcher launcher. Obtain explicit approval before disabling or replacing them. The installer refuses to apply while either named old task remains enabled. Account credentials are requested interactively by Windows; do not put a password in a script. An authorized account must be able to run at startup without interactive login and access the repository, `.venv`, Node.js, Firebase credentials, SQLite, the teammate's tunnel log and network. The dry-run does not verify these permissions.
 
-After the old services and watcher are safely retired and migration is explicitly approved, installation is requested with `scripts\install_startup_task.bat -Apply`. `-Replace` additionally permits replacing the new task. The installer does not migrate, disable, stop or remove old services. To roll back, stop the new controller with `scripts\stop_all.bat`, disable the new task, and restore or re-enable the previously exported tasks and identified watcher launcher. Confirm an active synchronization is complete before changing process ownership.
+After the old services and watcher are safely retired and migration is explicitly approved, installation is requested with `scripts\install_startup_task.ps1 -Apply`. `-Replace` additionally permits replacing the new task. The installer does not migrate, disable, stop or remove old services. To roll back, stop the new controller with `scripts\stop_all.bat`, disable the new task, and restore or re-enable the previously exported tasks and identified watcher launcher. Confirm an active synchronization is complete before changing process ownership.
 
 Manual commands: `scripts\start_all.bat` runs the controller in the foreground; `scripts\check_services.bat` reports status; `scripts\stop_all.bat` requests shutdown; and `scripts\sync_now.bat` invokes the existing synchronization launcher. These commands are operational: do not run them against a live installation until migration is approved. The stop request waits while the synchronization lock exists; investigate uncertain or stale locks rather than removing them by age.
 
@@ -134,7 +136,7 @@ Export-ScheduledTask -TaskName 'FOBE API Server' | Set-Content -Encoding UTF8 (J
 Export-ScheduledTask -TaskName 'FOBE Asset Synchronization' | Set-Content -Encoding UTF8 (Join-Path $backupDir 'sync.xml')
 Get-ScheduledTask -TaskName 'FOBE API Server','FOBE Asset Synchronization' | Format-List *
 Get-ScheduledTaskInfo -TaskName 'FOBE API Server','FOBE Asset Synchronization'
-.\scripts\install_startup_task.bat
+.\scripts\install_startup_task.ps1
 ```
 
 Inspect the sync lock and wait for any manual or scheduled sync to finish. Identify the watcher launcher and its owner; stop only the verified old watcher and API after separate migration approval. Do not stop Node-RED or Cloudflare. Once their current processes are safely retired, disable the two old triggers and install the new task:
@@ -142,7 +144,7 @@ Inspect the sync lock and wait for any manual or scheduled sync to finish. Ident
 ```powershell
 Disable-ScheduledTask -TaskName 'FOBE API Server'
 Disable-ScheduledTask -TaskName 'FOBE Asset Synchronization'
-.\scripts\install_startup_task.bat -Apply
+.\scripts\install_startup_task.ps1 -Apply
 Start-ScheduledTask -TaskName 'FOBE Asset Management'
 .\scripts\check_services.bat
 ```
