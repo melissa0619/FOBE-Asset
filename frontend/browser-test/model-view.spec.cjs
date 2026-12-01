@@ -119,6 +119,13 @@ test('mapping results uses the saved name even when it matches the itemit asset'
 
 test('actual viewer loads fragments and locates a mapped element', async ({ page }) => {
   test.setTimeout(90000);
+  const focusEvents = [];
+  page.on('console', async message => {
+    if (message.text().startsWith('[FOBE mapping focus]')) {
+      const detail = await message.args()[1]?.jsonValue().catch(() => null);
+      if (detail) focusEvents.push(detail);
+    }
+  });
   const index = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../public/ifc-index/black.index.json')));
   const element = index.elements.find(item => item.identity?.globalId === '3yLFY3ub1ABgY8qqtQDlg8');
   expect(element).toBeTruthy();
@@ -126,7 +133,7 @@ test('actual viewer loads fragments and locates a mapped element', async ({ page
   await page.route('**/internal-access.json', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"mode":"internal"}' }));
   await page.route('**/api/**', route => {
     const p = new URL(route.request().url()).pathname;
-    const result = p.endsWith('/mappings') ? [{ model_key: 'black', ifc_global_id: guid, itemit_item_id: 'fixture', mapping_status: 'CONFIRMED', display_name: 'Fixture mapping', verification_health: 'REVIEW_REQUIRED' }] : p.endsWith('/verification-capability') ? { can_verify: true } : p.endsWith('/assets') ? [{ id: 'fixture', name: 'Fixture asset' }] : [];
+    const result = p.endsWith('/mappings') ? [{ model_key: 'black', ifc_global_id: guid, itemit_item_id: 'fixture', mapping_status: 'CONFIRMED', display_name: 'Fixture mapping', verification_health: 'REVIEW_REQUIRED', itemit_verified_available: true, itemit_name: 'Verified asset', itemit_serial: 'SER-1', itemit_current_location: 'Black Box, D108C' }] : p.endsWith('/verification-capability') ? { can_verify: true } : p.endsWith('/assets') ? [{ id: 'fixture', name: 'Fixture asset' }] : [];
     return route.fulfill({ json: result });
   });
   await page.goto(base);
@@ -138,6 +145,11 @@ test('actual viewer loads fragments and locates a mapped element', async ({ page
   await expect(page.locator('#asset-selection')).toContainText(guid, { timeout: 30000 });
   await expect(page.locator('#asset-selection')).toContainText('Confirmed');
   await expect(page.locator('#asset-selection')).toContainText('Fixture mapping');
+  await expect(page.locator('#asset-selection')).toContainText('Verified asset');
+  await expect(page.locator('#asset-selection')).toContainText('SER-1');
+  await expect(page.locator('#asset-selection')).toContainText('Black Box, D108C');
+  await expect.poll(() => focusEvents.some(event => event.event === 'focused' && event.focusSuccess && event.modelKey === 'black' && event.ifcGlobalId === guid)).toBe(true);
+  await expect.poll(() => focusEvents.some(event => event.event === 'highlighted' && event.highlightSuccess && event.ifcGlobalId === guid)).toBe(true);
   await expect(page.locator('#asset-selection')).not.toContainText('Verification');
   await expect(page.getByRole('button', { name: 'View mapping', exact: true })).toBeVisible();
 });

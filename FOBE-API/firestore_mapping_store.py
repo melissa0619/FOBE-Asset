@@ -35,7 +35,7 @@ class MappingNotFound(RuntimeError):
 
 
 class MappingAssetAssigned(RuntimeError):
-    """Raised when an itemit asset is already actively mapped in a model."""
+    """Raised when an itemit asset is already actively mapped in any model."""
 
 
 class StaleVerification(RuntimeError):
@@ -52,9 +52,9 @@ def mapping_document_id(model_key: str, ifc_global_id: str) -> str:
     return f"v1_{hashlib.sha256(encoded).hexdigest()}"
 
 
-def assignment_document_id(model_key: str, itemit_item_id: str) -> str:
-    encoded = json.dumps([model_key, itemit_item_id], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    return 'a1_' + hashlib.sha256(encoded).hexdigest()
+def global_assignment_document_id(itemit_item_id: str) -> str:
+    encoded = json.dumps(itemit_item_id, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return 'a2_' + hashlib.sha256(encoded).hexdigest()
 
 
 def _as_json_value(value: Any) -> Any:
@@ -136,18 +136,16 @@ class FirestoreMappingStore:
     def _doc(self, model_key: str, ifc_global_id: str):
         return self.client.collection(COLLECTION_NAME).document(mapping_document_id(model_key, ifc_global_id))
 
-    def _asset_mappings(self, model_key: str, itemit_item_id: str):
+    def _asset_mappings(self, itemit_item_id: str):
         return (self.client.collection(COLLECTION_NAME)
-                .where("model_key", "==", model_key)
                 .where("itemit_item_id", "==", itemit_item_id))
 
-    def _nested_asset_mappings(self, model_key: str, itemit_item_id: str):
+    def _nested_asset_mappings(self, itemit_item_id: str):
         return (self.client.collection(COLLECTION_NAME)
-                .where('ifc.model_key', '==', model_key)
                 .where('itemit.asset_id', '==', itemit_item_id))
 
-    def _assignment(self, model_key, itemit_item_id):
-        return self.client.collection(ASSIGNMENT_COLLECTION).document(assignment_document_id(model_key, itemit_item_id))
+    def _global_assignment(self, itemit_item_id):
+        return self.client.collection(ASSIGNMENT_COLLECTION).document(global_assignment_document_id(itemit_item_id))
 
     @staticmethod
     def _transaction_snapshot(transaction, ref):
@@ -224,16 +222,16 @@ class FirestoreMappingStore:
                 if is_active_mapping(existing):
                     raise MappingConfirmed()
                 raise MappingAlreadyExists()
-            assignment = self._assignment(mapping['model_key'], mapping['itemit_item_id'])
+            assignment = self._global_assignment(mapping['itemit_item_id'])
             owner = self._transaction_snapshot(transaction, assignment)
             if owner and owner.exists:
                 raise MappingAssetAssigned()
-            for assigned in (self._transaction_snapshots(transaction, self._asset_mappings(mapping["model_key"], mapping["itemit_item_id"])) +
-                             self._transaction_snapshots(transaction, self._nested_asset_mappings(mapping["model_key"], mapping["itemit_item_id"]))):
+            for assigned in (self._transaction_snapshots(transaction, self._asset_mappings(mapping["itemit_item_id"])) +
+                             self._transaction_snapshots(transaction, self._nested_asset_mappings(mapping["itemit_item_id"]))):
                 assigned_data = assigned.to_dict() or {}
                 if is_active_mapping(assigned_data):
                     raise MappingAssetAssigned()
-            transaction.create(assignment, {'mapping_id': ref.id, 'model_key': mapping['model_key'], 'itemit_item_id': mapping['itemit_item_id']})
+            transaction.create(assignment, {'mapping_id': ref.id, 'model_key': mapping['model_key'], 'itemit_item_id': mapping['itemit_item_id'], 'lifecycle_id': data['mapping_lifecycle_id']})
             transaction.create(ref, to_v2(data) if os.getenv('FOBE_SCHEMA_V2_WRITES', '').lower() in {'1', 'true', 'yes'} else data)
 
         try:
@@ -463,10 +461,12 @@ class FirestoreMappingStore:
                 raise ResolutionNotEligible('Only confirmed source deletions can be resolved')
             if replacement and state not in {'ITEMIT_DELETED', 'IFC_DELETED'}:
                 raise ResolutionNotEligible('Replacement requires exactly one deleted source')
-            old_assignment = self._assignment(model_key, old['itemit_item_id'])
-            old_owner = self._transaction_snapshot(transaction, old_assignment)
-            if old_owner and old_owner.exists and (old_owner.to_dict() or {}).get('mapping_id') != ref.id:
-                raise MappingAssetAssigned('Existing assignment ownership is inconsistent')
+            old_global = self._global_assignment(old['itemit_item_id'])
+            old_global_owner = self._transaction_snapshot(transaction, old_global)
+            if old_global_owner and old_global_owner.exists:
+                ownership = old_global_owner.to_dict() or {}
+                if ownership.get('mapping_id') != ref.id or (ownership.get('lifecycle_id') and ownership['lifecycle_id'] != expected_lifecycle):
+                    raise MappingAssetAssigned('Global assignment ownership is inconsistent')
             target = new_assignment = new_owner = None
             if replacement:
                 target = self._doc(replacement['model_key'], replacement['ifc_global_id'])
@@ -477,11 +477,11 @@ class FirestoreMappingStore:
                 if target.id != ref.id:
                     target_snapshot = self._transaction_snapshot(transaction, target)
                     if target_snapshot and target_snapshot.exists: raise MappingAlreadyExists()
-                new_assignment = self._assignment(replacement['model_key'], replacement['itemit_item_id'])
+                new_assignment = self._global_assignment(replacement['itemit_item_id'])
                 new_owner = self._transaction_snapshot(transaction, new_assignment)
-                if new_owner and new_owner.exists and (new_owner.to_dict() or {}).get('mapping_id') != ref.id:
+                if new_owner and new_owner.exists and (new_assignment.id != old_global.id or (new_owner.to_dict() or {}).get('mapping_id') != ref.id):
                     raise MappingAssetAssigned()
-                for assigned in (self._transaction_snapshots(transaction, self._asset_mappings(replacement['model_key'], replacement['itemit_item_id'])) + self._transaction_snapshots(transaction, self._nested_asset_mappings(replacement['model_key'], replacement['itemit_item_id']))):
+                for assigned in (self._transaction_snapshots(transaction, self._asset_mappings(replacement['itemit_item_id'])) + self._transaction_snapshots(transaction, self._nested_asset_mappings(replacement['itemit_item_id']))):
                     if assigned.id != ref.id and is_active_mapping(assigned.to_dict() or {}): raise MappingAssetAssigned()
             result = {'operation_id': operation_id, 'resolution': 'REMAP' if replacement else 'UNLINK',
                       'history_id': archive_ref.id, 'original_mapping_id': ref.id,
@@ -497,14 +497,14 @@ class FirestoreMappingStore:
             if old_raw.get('schema_version') == 2:
                 nested_archive['mapping_snapshot'] = old_raw
             transaction.create(archive_ref, nested_archive if os.getenv('FOBE_SCHEMA_V2_WRITES', '').lower() in {'1', 'true', 'yes'} else archive_data)
-            if old_owner and old_owner.exists and (not new_assignment or old_assignment.id != new_assignment.id): transaction.delete(old_assignment)
+            if old_global_owner and old_global_owner.exists and (not new_assignment or old_global.id != new_assignment.id): transaction.delete(old_global)
             if replacement:
-                if not new_owner or not new_owner.exists:
-                    transaction.create(new_assignment, {'mapping_id': target.id, 'model_key': replacement['model_key'], 'itemit_item_id': replacement['itemit_item_id']})
-                elif (new_owner.to_dict() or {}).get('mapping_id') != target.id:
-                    transaction.update(new_assignment, {'mapping_id': target.id})
+                new_lifecycle = uuid.uuid4().hex
+                reservation = {'mapping_id': target.id, 'model_key': replacement['model_key'], 'itemit_item_id': replacement['itemit_item_id'], 'lifecycle_id': new_lifecycle}
+                if not new_owner or not new_owner.exists: transaction.create(new_assignment, reservation)
+                else: transaction.set(new_assignment, reservation)
                 new_data = {**replacement, 'mapping_id': target.id, 'document_id': target.id,
-                            'mapping_lifecycle_id': uuid.uuid4().hex,
+                            'mapping_lifecycle_id': new_lifecycle,
                             'mapping_status': 'CONFIRMED', 'is_mapped': True, 'created_at': now, 'updated_at': now,
                             'verification_version': 0, 'verification_status': 'VERIFIED', 'last_verified_at': now.isoformat(),
                             'verification_history': [], 'resolution_history_id': archive_ref.id}

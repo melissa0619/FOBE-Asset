@@ -54,6 +54,6 @@ def test_verification_rejects_changed_sources_before_commit(monkeypatch):
             if supplied != current: raise api.StaleVerification('Sources changed')
     monkeypatch.setattr(api, 'mapping_store', lambda: Store())
     monkeypatch.setattr(api, 'load_verification_bundle', lambda: None)
-    monkeypatch.setattr(api, 'source_snapshots', lambda *args: ({'ifc': {'name': 'changed'}, 'itemit': {'name': 'asset'}}, {'ifc': True, 'itemit': True}))
+    monkeypatch.setattr(api, 'source_snapshots', lambda *args: ({'ifc': {'name': 'changed'}, 'itemit': {'name': 'asset', 'current_location': 'Black Box, D108C'}}, {'ifc': True, 'itemit': True}))
     response = TestClient(api.app).post('/mappings/verify', headers={'X-Verification-Token': 'isolated-test-secret'}, json={'model_key': 'black', 'ifc_global_id': 'g', 'source_revision': 'a' * 64})
     assert response.status_code == 409 and seen[0][0] != seen[0][1]

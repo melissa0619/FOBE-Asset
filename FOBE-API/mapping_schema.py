@@ -1,7 +1,7 @@
 """Lossless conversion between legacy mapping records and schema v2.
 
 This module does not write Firestore and preserves native Firestore values.
-The adapter is not yet wired to runtime transactions or a migration utility.
+The mapping store uses this adapter for legacy and v2 reads and transactions.
 """
 from copy import deepcopy
 

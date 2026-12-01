@@ -1,15 +1,14 @@
 """HTTP access to synchronized FOBE assets and persistent IFC mappings."""
 
 import json
-import hmac
 import hashlib
 import os
-import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
+from room_resolution import room_compatibility, resolve_location, load_registry, RoomRegistryError
 from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Response, status
@@ -50,6 +49,14 @@ DATABASE_PATH = Path(
     )
 )
 app = FastAPI(title="FOBE API", version="0.1.0")
+
+@app.exception_handler(RoomRegistryError)
+async def room_registry_error(request, exc):
+    return JSONResponse(status_code=503, content={'detail': 'Room configuration is unavailable. Mapping cannot be confirmed.'})
+
+@app.get('/rooms')
+def get_rooms():
+    return {'rooms': load_registry()}
 MAPPING_STORE_FACTORY = FirestoreMappingStore
 IFC_INDEX_STORE = IfcIndexStore()
 UNMAPPED_CHANGE_STORE_FACTORY = UnmappedChangeStore
@@ -251,7 +258,7 @@ async def protect_legacy_mapping_writes(request, call_next):
     path, method = request.url.path, request.method
     if method == 'DELETE' and path.startswith('/mappings/'):
         return JSONResponse(status_code=403, content={'detail': 'Unlinking is disabled until archival is implemented'})
-    protected = (method == 'POST' and path == '/mappings') or (method == 'PATCH' and path == '/mappings/display-name') or (method in {'PUT', 'DELETE'} and path.startswith('/mappings/'))
+    protected = (method == 'POST' and path in {'/mappings', '/mappings/display-name'}) or (method in {'PUT', 'DELETE'} and path.startswith('/mappings/'))
     if protected:
         try:
             require_verification_access(request.headers.get('X-Verification-Token'))
@@ -419,7 +426,7 @@ def mapping_error(error):
     if isinstance(error, MappingAssetAssigned):
         raise HTTPException(
             status_code=409,
-            detail="itemit_item_id is already mapped to another IFC GlobalId in this model",
+            detail="itemit_item_id is already mapped to another IFC element",
         ) from error
     if isinstance(error, MappingConfirmed):
         raise HTTPException(
@@ -642,6 +649,22 @@ def retrieve_candidates(payload: CandidateRequest):
     }
 
 
+def require_same_room(model_key, itemit):
+    if not isinstance(itemit, dict):
+        raise HTTPException(status_code=422, detail='The itemit source is unavailable; room cannot be confirmed.')
+    rooms = load_registry()
+    expected = next((room for room in rooms if room['modelKey'] == model_key), None)
+    if not expected:
+        raise HTTPException(status_code=422, detail='The IFC room is not registered.')
+    result = resolve_location(itemit.get('current_location'), rooms)
+    errors = {'missing': 'The itemit asset has no location.', 'unrecognized': 'The itemit location does not identify a registered room.', 'ambiguous': 'The itemit location has conflicting room information.'}
+    if result['status'] != 'resolved':
+        raise HTTPException(status_code=422, detail=errors[result['status']])
+    if result['modelKey'] != model_key:
+        actual = next(room for room in rooms if room['modelKey'] == result['modelKey'])
+        raise HTTPException(status_code=422, detail=f"This asset belongs to {actual['locationAliases'][0]} ({actual['roomCode']}). Only assets from {expected['locationAliases'][0]} ({expected['roomCode']}) can be mapped to this element.")
+
+
 @app.post("/mappings", status_code=status.HTTP_201_CREATED)
 def create_mapping(payload: MappingCreate):
     require_mapping_writes_enabled()
@@ -656,6 +679,7 @@ def create_mapping(payload: MappingCreate):
         latest, available = source_snapshots(model_key, ifc_global_id, payload.itemit_item_id, bundle)
         if not all(available.get(key) and isinstance(latest.get(key), dict) for key in ('ifc', 'itemit')):
             raise HTTPException(status_code=503, detail='Cannot confirm mapping: both IFC and itemit snapshots must be available and present. Refresh data and try again.')
+        require_same_room(model_key, latest['itemit'])
         created = mapping_store().create({
             **payload.model_dump(exclude={"mapping_status", "model_key", "ifc_global_id"}),
             "model_key": model_key,
@@ -725,7 +749,27 @@ def check_mapping_changes(x_verification_token: str | None = Header(default=None
 def pending_mapping_verification(x_verification_token: str | None = Header(default=None)):
     require_verification_access(x_verification_token)
     try:
-        return [{**row, 'mapping_lifecycle_id': mapping_lifecycle_id(row)} for row in mapping_store().list() if row.get('verification_status', 'BASELINE_REQUIRED') != 'VERIFIED']
+        rows = mapping_store().list()
+        try:
+            with database() as conn:
+                locations = {item['id']: item['location'] for item in conn.execute('SELECT i.id, l.location FROM items i LEFT JOIN item_locations l ON l.item_id=i.id WHERE i.is_active=1')}
+        except (sqlite3.Error, OSError, HTTPException):
+            locations = None
+        result = []
+        for row in rows:
+            enriched = {**row, 'mapping_lifecycle_id': mapping_lifecycle_id(row)}
+            if locations is None:
+                enriched['room_issue'] = 'unknown'
+            elif row.get('itemit_item_id') in locations:
+                location = locations[row['itemit_item_id']]
+                room_state = room_compatibility(row.get('model_key'), location)
+                if room_state != 'same':
+                    enriched.update(room_issue=room_state, room_current_location=location)
+            else:
+                enriched['room_issue'] = 'unknown'
+            if row.get('verification_status', 'BASELINE_REQUIRED') != 'VERIFIED' or enriched.get('room_issue'):
+                result.append(enriched)
+        return result
     except MappingStoreUnavailable as error:
         mapping_error(error)
 
@@ -798,6 +842,7 @@ def establish_baseline(payload: BaselineRequest, x_verification_token: str | Non
         latest, available = source_snapshots(payload.model_key, payload.ifc_global_id, row['itemit_item_id'], bundle)
         if not all(available.get(key) and isinstance(latest.get(key), dict) for key in ('ifc', 'itemit')):
             raise HTTPException(status_code=503, detail='Both current sources must be available to establish a baseline')
+        require_same_room(payload.model_key, latest['itemit'])
         current = source_revision({'latest': latest, 'available': available})
         return store.verify_sources(payload.model_key, payload.ifc_global_id, payload.source_revision, current, mapping_actor(), initial_sources=latest, expected_version=payload.expected_version, expected_lifecycle=payload.expected_lifecycle)
     except StaleVerification as error:
@@ -858,6 +903,7 @@ def _resolution(payload, action):
             if not all(new_available.values()): raise HTTPException(status_code=503, detail='Replacement sources could not be verified')
             if not all(isinstance(new_latest[key], dict) for key in ('ifc', 'itemit')):
                 raise HTTPException(status_code=422, detail='Replacement source does not exist or is inactive')
+            require_same_room(new_model, new_latest['itemit'])
             ifc_type = str(new_latest['ifc'].get('ifc_type') or '').strip().upper()
             excluded = {'IFCPROJECT', 'IFCSITE', 'IFCBUILDING', 'IFCBUILDINGSTOREY', 'IFCSPACE', 'IFCGROUP', 'IFCGRID', 'IFCMATERIAL', 'IFCSURFACESTYLE', 'IFCOPENINGELEMENT', 'IFCDISTRIBUTIONPORT'}
             if current_status == 'IFC_DELETED' and (not ifc_type or ifc_type.endswith('TYPE') or ifc_type in excluded):
@@ -915,6 +961,7 @@ def verify_mapping(payload: VerificationRequest, x_verification_token: str | Non
         latest, available = source_snapshots(payload.model_key, payload.ifc_global_id, row['itemit_item_id'], load_verification_bundle())
         if not all(available.values()):
             raise HTTPException(status_code=503, detail='Both sources must be available for verification')
+        require_same_room(payload.model_key, latest.get('itemit'))
         current_revision = source_revision({'latest': latest, 'available': available})
         return store.verify_sources(payload.model_key, payload.ifc_global_id, payload.source_revision, current_revision, mapping_actor())
     except StaleVerification as error:
@@ -923,16 +970,16 @@ def verify_mapping(payload: VerificationRequest, x_verification_token: str | Non
         mapping_error(error)
 
 
-@app.patch("/mappings/display-name")
+@app.post("/mappings/display-name")
 def update_mapping_display_name(payload: DisplayNameUpdate):
     require_mapping_writes_enabled()
     display_name = payload.display_name
     if not display_name.strip():
         raise HTTPException(status_code=400, detail="display_name must not be blank")
     try:
-        return enrich_display_name(mapping_store().update_display_name(
+        return public_mapping(enrich_display_name(mapping_store().update_display_name(
             payload.model_key, payload.ifc_global_id, display_name
-        ))
+        )))
     except (MappingNotFound, MappingAlreadyExists, MappingStoreUnavailable) as error:
         mapping_error(error)
 

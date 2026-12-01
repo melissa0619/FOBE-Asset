@@ -1,6 +1,7 @@
 import { matchesReview, canVerify, displayValue, createVerificationAction } from './change-review.js';
 import { makeSearchableSelect } from './searchable-select.js';
 import { mappingDisplayName } from './mapping-presentation.js';
+import { roomCompatibility } from './room-resolution.js';
 
 export function setupChangeReview({ capability, load, loadUnmapped = async () => [], verify, reloadSources, onRecords = () => {}, onManage = () => {}, resolutionCapability = async () => ({}), unlink, remap, candidates = () => ({ assets: [], elements: [] }) }) {
   const panel = document.querySelector('.review-panel');
@@ -14,7 +15,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
   const count = document.getElementById('change-review-count');
   const exitNotice = document.createElement('p'); exitNotice.setAttribute('role', 'status'); exitNotice.className = 'message'; exitNotice.hidden = true; panel.insertBefore(exitNotice, normalActions);
   const root = document.createElement('section'); root.className = 'change-review'; root.hidden = true; root.setAttribute('aria-label', 'Change review'); root.tabIndex = 0;
-  root.innerHTML = `<div class="change-review-introduction"><h3>Detected changes</h3><p>Review changes to IFC elements and itemit assets.</p></div><div class="change-review-toolbar"><label>Filter <select data-filter aria-label="Filter detected changes"><option value="all">All changes</option><option value="modified">Modified properties</option><option value="deleted">Deleted assets</option><option value="unavailable">Source availability issues</option></select></label><label>Search <input type="search" data-search placeholder="Name or identifier" /></label></div><p data-notice role="status" aria-live="polite"></p><div data-list class="change-review-list"></div><div data-detail class="change-review-detail"></div>`;
+  root.innerHTML = `<div class="change-review-toolbar"><label><span class="sr-only">Filter changes</span><select data-filter aria-label="Filter detected changes"><option value="all">All changes</option><option value="modified">Modified properties</option><option value="deleted">Deleted assets</option><option value="unavailable">Data unavailable</option></select></label><label><span class="sr-only">Search assets</span><input type="search" data-search placeholder="Search assets..." /></label></div><p data-notice role="status" aria-live="polite"></p><div data-list class="change-review-list"></div><div data-detail class="change-review-detail"></div>`;
   panel.insertBefore(root, normalContent);
   const reviewBody = document.createElement('div'); reviewBody.className = 'change-review-body'; root.append(reviewBody);
   for (const child of [root.querySelector('[data-notice]'), root.querySelector('[data-list]'), root.querySelector('[data-detail]')]) reviewBody.append(child);
@@ -24,7 +25,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
   let rows = [], unmappedRows = [], warnings = [], sourceWarning = '', access = { can_read: false, can_verify: false }, resolutionAccess = {}, selected = null, active = false, loading = false, busy = false, error = '', feedback = '', loadVersion = 0, navigationVersion = 0, pendingOperation = null, currentLoad = null, countKnown = false;
   const key = row => `${row.model_key}\u0000${row.ifc_global_id}`;
   const node = (tag, value, className) => { const el = document.createElement(tag); if (value != null) el.textContent = value; if (className) el.className = className; return el; };
-  const label = status => ({ VERIFIED: 'Verified', UNABLE_TO_VERIFY: 'Source unavailable', PENDING_VERIFICATION: 'Pending verification', BASELINE_REQUIRED: 'Initial verification required', IFC_DELETED: 'IFC element deleted', ITEMIT_DELETED: 'itemit asset deleted', BOTH_DELETED: 'Both sources deleted' }[status] || String(status || 'Initial verification required').replaceAll('_', ' ').toLowerCase());
+  const label = status => ({ VERIFIED: 'Verified', CONFIRMED: 'Confirmed', UNABLE_TO_VERIFY: 'Data unavailable', PENDING_VERIFICATION: 'Awaiting review', BASELINE_REQUIRED: 'Initial review required', IFC_DELETED: 'IFC element deleted', ITEMIT_DELETED: 'itemit asset deleted', BOTH_DELETED: 'Both sources deleted' }[status] || 'Review required');
   const propertyLabel = (field, source) => { const cell = node('th'); cell.append(node('span', String(field || '').replaceAll('_', ' ')), node('span', source === 'ifc' ? 'IFC' : 'itemit', 'review-property-source')); return cell; };
   function toggleRecord(recordKey) {
     const scrollTop = reviewBody.scrollTop;
@@ -38,28 +39,34 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
   function render() {
     root.hidden = !active; normalContent.hidden = active; normalActions.hidden = active;
     if (!active) filterDropdown.close();
-    heading.textContent = active ? 'Change review' : 'Mapping review'; kicker.textContent = active ? 'Review' : 'Pair'; modeLabel.hidden = active;
+    heading.textContent = active ? 'Change Review' : 'Mapping review'; kicker.hidden = active; kicker.textContent = 'Pair'; modeLabel.hidden = active;
     mappingView.classList.toggle('active', !active); changeView.classList.toggle('active', active);
     mappingView.setAttribute('aria-pressed', String(!active)); changeView.setAttribute('aria-pressed', String(active));
     count.textContent = countKnown ? `(${rows.length + unmappedRows.length})` : '(—)';
     detail.remove(); list.replaceChildren(); detail.replaceChildren();
-    notice.textContent = loading ? 'Loading pending reviews…' : error || feedback || (!access.can_read ? 'Change review is disabled or not authorized.' : (rows.length + unmappedRows.length) ? `${rows.length + unmappedRows.length} change(s) require attention.` : sourceWarning);
-    if (!active || loading || error || !access.can_read) return;
-    if (warnings.length) list.append(node('p', `Source information unavailable for ${warnings.length} mapping(s). This is not evidence of deletion.`, 'change-review-warning'));
-    if (!sourceWarning && !warnings.length && !rows.length && !unmappedRows.length) { const empty = node('div', null, 'change-review-empty'); empty.append(node('span', '✓', 'change-review-empty-icon'), node('strong', "You're up to date"), node('p', 'No changes require review at the moment.')); list.append(empty); }
     const visible = rows.filter(row => matchesReview(row, filter.value, search.value));
+    const visibleUnmapped = unmappedRows.filter(row => ['all', 'modified'].includes(filter.value) && [row.source_name, row.model_key, row.source_identity].join(' ').toLowerCase().includes(search.value.trim().toLowerCase()));
+    const warningOnly = warnings.filter(row => !rows.some(item => key(item) === key(row)));
+    const visibleWarnings = warningOnly.filter(row => ['all', 'unavailable'].includes(filter.value) && matchesReview(row, 'unavailable', search.value));
+    const total = rows.length + unmappedRows.length;
+    const filtered = filter.value !== 'all' || search.value.trim();
+    const countText = `${total} ${total === 1 ? 'change' : 'changes'} to review`;
+    notice.textContent = loading ? 'Loading pending reviews…' : error || feedback || (!access.can_read ? 'Change review is disabled or not authorized.' : total ? `${filtered ? `${visible.length + visibleUnmapped.length} ${visible.length + visibleUnmapped.length === 1 ? 'change' : 'changes'} shown · ` : ''}${countText}` : sourceWarning);
+    if (!active || loading || error || !access.can_read) return;
+    if (sourceWarning && total) list.append(node('p', sourceWarning, 'change-review-warning'));
+    for (const row of visibleWarnings) { const warning = node('p', null, 'change-review-warning'); warning.append(document.createTextNode(`Data unavailable for ${mappingDisplayName(row, null, null)}. This does not mean the asset was deleted. `)); const manage = node('button', 'View mapping', 'secondary'); manage.type = 'button'; manage.addEventListener('click', () => { showMapping(); onManage(row); }); warning.append(manage); list.append(warning); }
+    if (!sourceWarning && !warnings.length && !rows.length && !unmappedRows.length) { const empty = node('div', null, 'change-review-empty'); empty.append(node('span', '✓', 'change-review-empty-icon'), node('strong', "You're up to date"), node('p', 'No changes require review at the moment.')); list.append(empty); }
     let selectedCard = null;
-    if (rows.length) list.append(node('h3', 'Mapped changes'));
+    if (visible.length) list.append(node('h3', 'Mapped assets'));
     for (const row of visible) {
       const card = node('article', null, 'change-review-card'); const button = node('button', null, 'change-review-row'); button.type = 'button'; button.setAttribute('aria-expanded', String(selected === key(row))); button.setAttribute('aria-pressed', String(selected === key(row)));
       const name = mappingDisplayName(row, { name: row.itemit_name || row.detected_sources?.itemit?.name || row.verified_snapshots?.itemit?.name }, { name: row.ifc_name || row.detected_sources?.ifc?.ifc_name || row.verified_snapshots?.ifc?.ifc_name });
       const modified = (row.detected_changes || []).filter(change => change.type === 'MODIFIED').length;
-      button.append(node('strong', name), node('span', `${room(row.model_key)} · ${label(row.verification_status)}`), node('span', `${modified} modified ${modified === 1 ? 'property' : 'properties'}`), node('span', `Detected: ${date(row.detected_at) || 'Not available'}`));
+      button.append(node('strong', name), node('span', `${room(row.model_key)} · ${row.room_issue === 'mismatch' ? 'Room mismatch' : row.room_issue === 'unknown' ? 'Location unavailable' : label(row.verification_status)}`), node('span', `${modified} modified ${modified === 1 ? 'property' : 'properties'}`), node('span', `Detected: ${date(row.detected_at) || 'Not available'}`));
       button.addEventListener('click', () => toggleRecord(key(row))); card.append(button); list.append(card); if (selected === key(row)) selectedCard = card;
     }
-    const visibleUnmapped = unmappedRows.filter(row => ['all', 'modified'].includes(filter.value) && [row.source_name, row.model_key, row.source_identity].join(' ').toLowerCase().includes(search.value.trim().toLowerCase()));
-    if (!visible.length && !visibleUnmapped.length && (rows.length || unmappedRows.length)) list.append(node('p', 'No detected changes match these filters.'));
-    if (unmappedRows.length) list.append(node('h3', 'Unmapped modifications'));
+    if (!visible.length && !visibleUnmapped.length && !visibleWarnings.length && (total || warningOnly.length) && filtered) list.append(node('p', 'No matching changes. Try another filter.'));
+    if (visibleUnmapped.length) list.append(node('h3', 'Unmapped assets'));
     for (const row of visibleUnmapped) {
       const rowKey = `unmapped\u0000${row.source_category}\u0000${row.model_key || ''}\u0000${row.source_identity}`;
       const card = node('article', null, 'change-review-card'); const button = node('button', null, 'change-review-row'); button.type = 'button'; button.setAttribute('aria-expanded', String(selected === rowKey)); button.setAttribute('aria-pressed', String(selected === rowKey));
@@ -79,6 +86,12 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
     }
     const row = rows.find(item => key(item) === selected); if (!row) return;
     const state = row.verification_status || 'BASELINE_REQUIRED';
+    const roomState = row.room_issue || roomCompatibility(row.model_key, row.detected_sources?.itemit?.current_location);
+    if (!state.includes('DELETED')) {
+      const note = roomState === 'same' ? 'Current itemit location is in the same room.' : roomState === 'mismatch' ? 'The itemit asset is now in a different room. Manage this mapping before verification.' : 'The itemit room is unknown or unavailable. Resolve its location before verification.';
+      detail.append(node('p', note, 'change-review-warning'));
+      if (roomState !== 'same') { const manage = node('button', 'Manage mapping', 'secondary'); manage.type = 'button'; manage.addEventListener('click', () => { showMapping(); onManage(row); }); detail.append(manage); }
+    }
     if (state === 'BASELINE_REQUIRED') detail.append(node('p', 'Historical source information is unavailable. Review current values before explicitly establishing a baseline.', 'change-review-warning'));
     if (state.includes('DELETED')) detail.append(node('p', 'A source is confirmed missing. The existing relationship stays intact until you explicitly resolve it.', 'change-review-warning'));
     if (state.includes('DELETED')) { const manage = node('button', 'Manage mapping', 'secondary'); manage.type = 'button'; manage.addEventListener('click', () => { showMapping(); onManage(row); }); detail.append(manage); }
@@ -114,7 +127,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
     technical.append(info); detail.append(technical);
     const actions = node('div', null, 'change-review-actions');
     const later = node('button', 'Review later', 'secondary'); later.type = 'button'; later.disabled = busy; later.addEventListener('click', () => { const scrollTop = reviewBody.scrollTop; selected = null; feedback = 'Review saved for later.'; render(); reviewBody.scrollTop = scrollTop; }); actions.append(later);
-    const submit = node('button', state === 'BASELINE_REQUIRED' ? 'Verify baseline' : 'Verify changes'); submit.type = 'button'; submit.disabled = busy || !canVerify(row, access);
+    const submit = node('button', state === 'BASELINE_REQUIRED' ? 'Verify baseline' : 'Verify changes'); submit.type = 'button'; submit.disabled = busy || !canVerify(row, access) || roomState !== 'same';
     submit.addEventListener('click', async () => {
       if (busy || !canVerify(row, access)) return;
       busy = true; render();
@@ -206,7 +219,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
       access = nextAccess;
       resolutionAccess = nextResolutionAccess;
       if (!access.can_read) { countKnown = false; error = 'Change review is disabled or not authorized.'; }
-      else { if (!Array.isArray(result) || !Array.isArray(unmapped)) throw new Error('Invalid review response'); const allRows = [...new Map(result.map(row => [key(row), row])).values()]; warnings = allRows.filter(row => row.unavailable_sources?.length); rows = allRows.filter(row => ['PENDING_VERIFICATION', 'IFC_DELETED', 'ITEMIT_DELETED', 'BOTH_DELETED', 'UNABLE_TO_VERIFY'].includes(row.verification_status)); unmappedRows = [...new Map(unmapped.map(row => [`${row.source_category}\u0000${row.model_key || ''}\u0000${row.source_identity}`, row])).values()]; countKnown = true; if (selected && !rows.some(row => key(row) === selected) && !unmappedRows.some(row => `unmapped\u0000${row.source_category}\u0000${row.model_key || ''}\u0000${row.source_identity}` === selected)) selected = null; onRecords(allRows); }
+      else { if (!Array.isArray(result) || !Array.isArray(unmapped)) throw new Error('Invalid review response'); const allRows = [...new Map(result.map(row => [key(row), row])).values()]; warnings = allRows.filter(row => row.unavailable_sources?.length); rows = allRows.filter(row => row.room_issue || ['PENDING_VERIFICATION', 'IFC_DELETED', 'ITEMIT_DELETED', 'BOTH_DELETED', 'UNABLE_TO_VERIFY'].includes(row.verification_status)); unmappedRows = [...new Map(unmapped.map(row => [`${row.source_category}\u0000${row.model_key || ''}\u0000${row.source_identity}`, row])).values()]; countKnown = true; if (selected && !rows.some(row => key(row) === selected) && !unmappedRows.some(row => `unmapped\u0000${row.source_category}\u0000${row.model_key || ''}\u0000${row.source_identity}` === selected)) selected = null; onRecords(allRows); }
     } catch (cause) { if (version === loadVersion) { countKnown = false; error = cause.status === 403 ? 'Change review is not authorized.' : `Unable to load pending reviews: ${cause.message}`; } }
     finally { if (version === loadVersion) { loading = false; render(); } }
     })();

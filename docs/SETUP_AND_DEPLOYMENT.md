@@ -19,6 +19,8 @@ The synchronizer creates its SQLite database on an authorized initial run: `.\.v
 
 Start FastAPI with `.\.venv\Scripts\python.exe .\FOBE-API\scripts\start_api.py`. `FOBE_API_HOST` and `FOBE_API_PORT` default to `127.0.0.1` and `8000`. Start the separately maintained Node-RED flow, normally on port `1880`, and make its upstream port match FastAPI. Verify `/health` directly and `/api/health` through Node-RED. Then run `npm run dev` and open `/AssetManagement/`; Asset Mapping is `/AssetManagement/asset-mapping.html`.
 
+These are personal development defaults, not proof of the FOBE workstation's configuration. On the deployment workstation, confirm the FastAPI and Node-RED ports, upstream forwarding, proxy-server authentication and CORS, and Cloudflare ingress and tunnel-log ownership with the teammate responsible for those components. Do not assume the external proxy authenticates users.
+
 Vite uses `FOBE_NODE_RED_TARGET` when set, otherwise `http://127.0.0.1:1880`. Production uses the public HTTPS `/api` endpoint in `config/backend.json`, which is not a secret store. The normal application does not require a maintenance gateway or verification token.
 
 `FOBE_ENABLE_MAPPING_WRITES`, `FOBE_MANUAL_REFRESH_ENABLED` and `FOBE_MANUAL_RESOLUTION_ENABLED` default to false. Refresh additionally requires the first two flags; unlink/remap require the first and third. Enable only in an appropriately protected environment. These flags do not authenticate users. The current public asset, mapping and report fields may contain institutional information; obtain approval and restrict access before publication.
@@ -74,9 +76,9 @@ The active flow is external to this repository. Forward the methods, path and qu
 
 Use the existing `npm run generate:ifc-index` only after confirming the IFC sources. It reads `<repository>/ifc-source` by default; `IFC_SOURCE_DIR` overrides this for isolated testing. The generator expects `building.ifc`, `foyer.ifc`, `black-room.ifc`, `white-room.ifc` and `research-room.ifc`. For a safe candidate, set `IFC_INDEX_OUTPUT_DIR` to a temporary directory, validate it with `local_index_bundle`, compare identities and obtain approval before publication. Refresh never processes raw IFC or regenerates models.
 
-`npm run build` intentionally replaces root Pages assets and copies `public/fragments`, `public/ifc-index`, `public/wasm` and `public/worker.mjs` to root. It preserves `config/backend.json`. Review the currently different root and public IFC bundles before a controlled build and deployment. The GitHub Pages base is `/AssetManagement/`. Never run a deployment build merely to test; use a separate Vite `--outDir` for validation.
+`npm run build` intentionally replaces root Pages assets and copies `public/fragments`, `public/ifc-index`, `public/wasm` and `public/worker.mjs` to root. It preserves `config/backend.json`. Validate both IFC bundles and review any differences before a controlled build and deployment. The GitHub Pages base is `/AssetManagement/`. Never run a deployment build merely to test; use a separate Vite `--outDir` for validation.
 
-At the cleanup audit, the root manifest was generated on 6 November 2026 and had no `indexSha256` values; the local `public/ifc-index` manifest was generated on 27 November 2026 and had five. Source SHA-256 values matched for every model. Comparing root to public, building had 1,356 versus 1,353 elements (three removed), foyer 431 versus 430 (one removed), black 536 versus 535 (one removed), white 523 versus 521 (two removed), and research 142 versus 142. There were no additions or changed records among common identities. The seven removed records were the previously identified invalid style names. Do not copy either bundle during routine cleanup; review a full bundle and mapping compatibility before an explicitly approved Pages build. Fragments, WASM and worker copies matched at audit time.
+During an earlier cleanup audit, the root bundle lacked index hashes and contained seven invalid style-name identities. That is historical context, not the current bundle status. The later local audit verified SHA-256 hashes for all five indexes in both root and `public/ifc-index`; revalidate before each publication rather than assuming the copies remain identical. Review full bundle and mapping compatibility before an approved Pages build.
 
 Removed identities by model: building — `Concrete, Cast In Situ`, `Laminate, Ivory, Matte`, `Photoluminescent Green`; foyer — `Photoluminescent Green`; black — `Concrete, Cast In Situ`; white — `Concrete, Cast In Situ`, `Laminate, Ivory, Matte`; research — none. These labels are material/style names, not valid IFC GlobalIds.
 
@@ -105,7 +107,7 @@ The separate legacy maintenance gateway has been retired. The legacy SQLite-to-F
 
 # Windows single-task startup (implementation under validation)
 
-The proposed `FOBE Asset Management` startup task runs `scripts\start_all.bat` in the foreground. Its controller supervises the existing FastAPI launcher and tunnel watcher; Node-RED and Cloudflare remain the teammate's responsibility. The controller uses Monday 04:00 Asia/Kuala_Lumpur and reads the existing `sync_runs` completion marker to satisfy the latest due occurrence. Successful manual synchronization after the due time can satisfy it. It does not use seven days after the last run. The existing itemit lock and `run_sync.cmd` remain in use. No new scheduling environment variables are required.
+The `FOBE Asset Management` startup task is designed to run `scripts\start_all.bat` in the foreground. It was observed running on the personal development computer; this does not confirm installation or acceptance on the FOBE workstation. Its controller supervises the existing FastAPI launcher and tunnel watcher; Node-RED and Cloudflare remain the teammate's responsibility. The controller uses Monday 04:00 Asia/Kuala_Lumpur and reads the existing `sync_runs` completion marker to satisfy the latest due occurrence. Successful manual synchronization after the due time can satisfy it. It does not use seven days after the last run. The existing itemit lock and `run_sync.cmd` remain in use. No new scheduling environment variables are required.
 
 Preview only, without changing Task Scheduler:
 
@@ -156,9 +158,12 @@ Enable-ScheduledTask -TaskName 'FOBE Asset Synchronization'
 Start-ScheduledTask -TaskName 'FOBE API Server'
 ```
 
-The existing synchronization task remains configured hourly after rollback. If the old tasks were removed, use the exported XML with `Register-ScheduledTask` and supply the original authorized account and password interactively; validate its principal before enabling it. No automatic script in this project stops the legacy watcher because its ownership and restart method must be verified on the target computer.
+After rollback, verify the restored synchronization task's actual trigger against the exported definition; do not assume its frequency. If the old tasks were removed, use the exported XML with `Register-ScheduledTask` and supply the original authorized account and password interactively; validate its principal before enabling it. No automatic script in this project stops the legacy watcher because its ownership and restart method must be verified on the target computer.
 
 The controller passes the scheduled occurrence to `run_sync.cmd --scheduled-due <ISO-8601-time>`. After acquiring the existing sync lock, `main.py` reads the completed-run marker again before contacting itemit. If a manual run already satisfied that occurrence, it exits **76** without contacting itemit or recording another success. Existing meanings remain 0 (completed), 75 (busy or uncertain lock), and 1 (failed). Ordinary manual runs do not use the scheduled-occurrence check. The controller rechecks history after every outcome.
 
 
 Before controlled deployment acceptance, verify: the authorized account can run without login and access Python, Node.js, `.env`, Firebase credentials, SQLite and logs; `TUNNEL_LOG_PATH` points to the teammate's current Cloudflare log; identify and retire the existing watcher launcher only with approval; confirm Node-RED and FastAPI upstream ports; ensure only one GitHub endpoint publisher exists; export the existing task definitions; rehearse the documented manual rollback; and verify service health and the weekly schedule after a desktop restart. An XML task export does not contain saved account passwords.
+
+
+Deploy `config/rooms.json` with FastAPI and forward Node-RED `GET /api/rooms` to FastAPI `GET /rooms`. Restart or reload clients after updating it; invalid configuration blocks mappings. Verify gateway routing with the teammate before deployment.

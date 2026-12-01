@@ -77,6 +77,7 @@ export function createApiClient({ resolver, isDevelopment = false, fallbackBaseU
   return {
     request,
     getAssets: () => request('/assets?active_only=true&limit=500'),
+    getRooms: () => request('/rooms'),
     getCollections: () => request('/collections?active_only=true&limit=500'),
     getAsset: id => request(`/assets/${encodeURIComponent(id)}`),
     getMappings: () => request('/mappings'),
@@ -124,7 +125,7 @@ export function createApiClient({ resolver, isDevelopment = false, fallbackBaseU
       return { blob, filename };
     },
     createMapping: mapping => request('/mappings', { method: 'POST', body: mapping }),
-    updateDisplayName: mapping => request('/mappings/display-name', { method: 'PATCH', body: mapping }),
+    updateDisplayName: mapping => request('/mappings/display-name', { method: 'POST', body: mapping }),
   };
 }
 
@@ -134,6 +135,7 @@ const isDevelopment = Boolean(viteEnv.DEV);
 const publicResolver = createRuntimeConfigResolver({ isDevelopment, basePath: viteEnv.BASE_URL || '/' });
 const client = createApiClient({ isDevelopment, resolver: publicResolver });
 export const getAssets = client.getAssets;
+export const getRooms = client.getRooms;
 export const getCollections = client.getCollections;
 export const getAsset = client.getAsset;
 export const getMappings = client.getMappings;
