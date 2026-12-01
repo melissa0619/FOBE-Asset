@@ -8,7 +8,7 @@ Mapping Results lists confirmed links. Search or use the category filter, and us
 
 ## Asset Mapping
 
-Open Asset Mapping from Model View. Select an IFC element on the left and an itemit asset on the right; Mapping Review is in the centre. Use search and filters to narrow either list. In Single mode, check the two source cards and confirm the mapping. In Batch mode, select and assign eligible pairs before confirming; review any per-item failures. A confirmed relationship can have its display name edited without changing either source name.
+Open Asset Mapping from Model View. Select an IFC element on the left and an itemit asset on the right; Mapping Review is in the centre. Use search and filters to narrow either list. In Single mode, check the two source cards and confirm the mapping. In Batch mode, select and assign eligible pairs before confirming. If an entry fails, earlier successful mappings remain saved and the failed and later entries remain for review; reload and check before retrying an uncertain network failure. A confirmed relationship can have its display name edited without changing either source name.
 
 Use **Refresh data** to synchronize itemit, retrieve the published IFC metadata and check for changes. A refresh can wait for an already-running scheduled synchronization. Do not close the page until the result is shown. If source retrieval fails, follow the error and retry; an unavailable source is not proof of deletion.
 
@@ -22,6 +22,9 @@ To unmap a confirmed relationship, use its Mapping Review action, enter a reason
 
 - **Source synchronization unavailable:** ask the administrator to check API connectivity and refresh settings; cached data alone is not a successful synchronization.
 - **Source unavailable:** retry after connectivity or publication is restored; do not treat it as deleted.
-- **Initial verification required:** review current source values and establish the baseline explicitly.
+- **Initial review required:** review current source values and establish the baseline explicitly.
 - **Mapping conflict or stale review:** reload the current data and review again before acting.
 - **Excel download failed:** ask the administrator to check FastAPI and binary-safe Node-RED forwarding.
+
+
+Select an IFC element to see assets from its room. If its location is unknown or in a different room, update the itemit location or manage the existing mapping; mismatches cannot be verified. Existing mappings are not automatically removed.

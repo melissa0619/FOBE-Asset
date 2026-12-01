@@ -6,7 +6,8 @@ import json
 import os
 from collections import defaultdict
 
-from firestore_mapping_store import COLLECTION_NAME, ASSIGNMENT_COLLECTION, assignment_document_id, mapping_document_id, is_active_mapping
+from firestore_mapping_store import COLLECTION_NAME, ASSIGNMENT_COLLECTION, global_assignment_document_id, mapping_document_id, is_active_mapping, mapping_lifecycle_id
+from mapping_schema import to_legacy
 
 
 def audit_records(mappings, reservations):
@@ -19,18 +20,20 @@ def audit_records(mappings, reservations):
     reservation_map = dict(reservations)
     for doc_id, row in mappings:
         if not is_active_mapping(row): continue
+        row = to_legacy(row)
         active += 1
         model, guid, asset = row.get('model_key'), row.get('ifc_global_id'), row.get('itemit_item_id')
         if not all(isinstance(value, str) and value.strip() for value in (model, guid, asset)):
             findings['invalid_references'].append(doc_id); continue
         if doc_id != mapping_document_id(model, guid): findings['invalid_references'].append(doc_id)
-        identities[(model, guid)].append(doc_id); items[(model, asset)].append(doc_id)
-        expected = assignment_document_id(model, asset); owners[expected] = doc_id
+        identities[(model, guid)].append(doc_id); items[asset].append(doc_id)
+        expected = global_assignment_document_id(asset); owners[expected] = doc_id
         reserved = reservation_map.get(expected)
         if reserved is None: findings['missing_reservations'].append(doc_id)
-        elif reserved.get('mapping_id') != doc_id or reserved.get('model_key') != model or reserved.get('itemit_item_id') != asset:
+        elif (reserved.get('mapping_id') != doc_id or reserved.get('model_key') != model or reserved.get('itemit_item_id') != asset
+              or (reserved.get('lifecycle_id') and reserved['lifecycle_id'] != mapping_lifecycle_id(row))):
             findings['conflicting_reservations'].append(doc_id)
-        if not row.get('mapping_lifecycle_id'): findings['missing_lifecycle'].append(doc_id)
+        if not mapping_lifecycle_id(row): findings['missing_lifecycle'].append(doc_id)
         snapshots = row.get('verified_snapshots')
         if not isinstance(snapshots, dict) or not all(isinstance(snapshots.get(key), dict) for key in ('ifc', 'itemit')): findings['missing_snapshots'].append(doc_id)
     findings['duplicate_ifc'] = [ids for ids in identities.values() if len(ids) > 1]

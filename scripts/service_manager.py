@@ -211,7 +211,7 @@ def run():
     sys.path.insert(0, str(ROOT))
     from storage.run_lock import owner_is_stale
     node = node_executable()
-    host = os.getenv('FOBE_API_HOST', '127.0.0.1'); port = int(os.getenv('FOBE_API_PORT', '8000'))
+    host = os.getenv('FOBE_API_HOST', '127.0.0.1'); port = int(os.getenv('FOBE_API_PORT', '8001'))
     api_url = f'http://{host}:{port}/health'
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     children = {}; failures = {'api': 0, 'watcher': 0}; retry_at = {'api': 0., 'watcher': 0.}; sync_retry = 0.; sync_failures = 0; sync = None
@@ -320,7 +320,7 @@ def main():
             status['synchronization_lock'] = 'Stale (recovery required)' if owner_is_stale(contents) else 'Active or ownership uncertain'
         except FileNotFoundError: status['synchronization_lock'] = 'Not present'
         except OSError: status['synchronization_lock'] = 'Unknown'
-        host = os.getenv('FOBE_API_HOST', '127.0.0.1'); port = os.getenv('FOBE_API_PORT', '8000')
+        host = os.getenv('FOBE_API_HOST', '127.0.0.1'); port = os.getenv('FOBE_API_PORT', '8001')
         status['fastapi_health'] = 'Healthy' if health(f'http://{host}:{port}/health') else 'Unknown or unavailable'
         status['node_red_health'] = 'Healthy' if health('http://127.0.0.1:1880/api/health') else 'Waiting for dependency or unavailable'
         try:

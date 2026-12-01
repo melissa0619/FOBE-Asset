@@ -176,6 +176,66 @@ def test_mixed_schema_queries_and_reservations(emulator, monkeypatch):
     assert updated['display_name'] == 'custom' and updated['verified_snapshots'] == created['verified_snapshots']
 
 
+def test_global_asset_reservation_blocks_cross_model_races_and_releases_on_unlink(emulator, monkeypatch):
+    from firestore_mapping_store import global_assignment_document_id
+    monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', emulator)
+    monkeypatch.setenv('FOBE_SCHEMA_V2_WRITES', 'true')
+    client = firestore.Client(project='demo-fobe-isolated', credentials=AnonymousCredentials())
+    store = FirestoreMappingStore(client=client)
+    suffix = uuid.uuid4().hex; item = 'global-' + suffix
+    def attempt(model):
+        try: return store.create({'model_key': model, 'ifc_global_id': 'guid-' + suffix, 'itemit_item_id': item, 'verified_snapshots': {'ifc': {'name': 'IFC'}, 'itemit': {'name': 'Asset'}}})
+        except MappingAssetAssigned: return 'assigned'
+        except MappingStoreUnavailable as error:
+            assert error.__cause__ and 'transaction' in str(error.__cause__).lower()
+            return 'contention'
+    with ThreadPoolExecutor(max_workers=2) as executor: outcomes = list(executor.map(attempt, ('black', 'white')))
+    winners = [row for row in outcomes if isinstance(row, dict)]
+    if not winners:
+        time.sleep(1); winners = [attempt('black')]
+    assert len(winners) == 1 and isinstance(winners[0], dict)
+    winner = winners[0]; other = 'white' if winner['model_key'] == 'black' else 'black'
+    assert attempt(other) == 'assigned'
+    reservation = client.collection('ifc_item_mapping_assignments').document(global_assignment_document_id(item))
+    assert reservation.get().to_dict()['mapping_id'] == mapping_document_id(winner['model_key'], winner['ifc_global_id'])
+    ref = client.collection('ifc_item_mappings').document(mapping_document_id(winner['model_key'], winner['ifc_global_id']))
+    update_mapping_fixture(ref, {'verification_status': 'PENDING_VERIFICATION', 'source_revision': 'a' * 64, 'verification_version': 1})
+    result = store.resolve_mapping(model_key=winner['model_key'], ifc_global_id=winner['ifc_global_id'], revision='a' * 64, expected_version=1, expected_lifecycle=winner['mapping_lifecycle_id'], reason='Unmap', operation_id='unlink-' + suffix, fingerprint='global')
+    assert not reservation.get().exists
+    archive = store.get_resolution('unlink-' + suffix, 'global')
+    assert archive == result
+    assert any(entry['original_mapping']['verified_snapshots']['itemit']['name'] == 'Asset' for entry in store.list_history() if entry.get('history_id') == result['history_id'])
+    assert isinstance(attempt(other), dict)
+
+
+@pytest.mark.parametrize('schema_version', ['legacy', 'v2'])
+def test_global_uniqueness_detects_unmigrated_cross_model_mapping(emulator, monkeypatch, schema_version):
+    from mapping_schema import to_v2
+    monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', emulator)
+    client = firestore.Client(project='demo-fobe-isolated', credentials=AnonymousCredentials())
+    store = FirestoreMappingStore(client=client); suffix = uuid.uuid4().hex; item = 'legacy-global-' + suffix
+    row = {'model_key': 'black', 'ifc_global_id': suffix, 'itemit_item_id': item, 'mapping_status': 'CONFIRMED'}
+    client.collection('ifc_item_mappings').document(mapping_document_id('black', suffix)).set(to_v2(row) if schema_version == 'v2' else row)
+    with pytest.raises(MappingAssetAssigned): store.create({'model_key': 'white', 'ifc_global_id': suffix, 'itemit_item_id': item})
+
+
+def test_global_reservation_transfers_when_ifc_remapped_between_models(emulator, monkeypatch):
+    from firestore_mapping_store import global_assignment_document_id
+    monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', emulator)
+    client = firestore.Client(project='demo-fobe-isolated', credentials=AnonymousCredentials())
+    store = FirestoreMappingStore(client=client); suffix = uuid.uuid4().hex; item = 'transfer-' + suffix
+    original = store.create({'model_key': 'black', 'ifc_global_id': 'old-' + suffix, 'itemit_item_id': item, 'verified_snapshots': {'ifc': {'name': 'old'}, 'itemit': {'name': 'asset'}}})
+    ref = client.collection('ifc_item_mappings').document(mapping_document_id('black', 'old-' + suffix))
+    update_mapping_fixture(ref, {'verification_status': 'IFC_DELETED', 'source_revision': 'c' * 64, 'verification_version': 1})
+    result = store.resolve_mapping(model_key='black', ifc_global_id='old-' + suffix, revision='c' * 64, expected_version=1, expected_lifecycle=original['mapping_lifecycle_id'], reason='Replace IFC', operation_id='transfer-' + suffix, fingerprint='transfer', replacement={'model_key': 'white', 'ifc_global_id': 'new-' + suffix, 'itemit_item_id': item, 'display_name': 'Replacement', 'verified_snapshots': {'ifc': {'name': 'new'}, 'itemit': {'name': 'asset'}}})
+    replacement = store.get('white', 'new-' + suffix)
+    owner = client.collection('ifc_item_mapping_assignments').document(global_assignment_document_id(item)).get().to_dict()
+    assert owner['mapping_id'] == result['replacement_mapping_id'] and owner['lifecycle_id'] == replacement['mapping_lifecycle_id']
+    assert replacement['mapping_lifecycle_id'] != original['mapping_lifecycle_id']
+    with pytest.raises(MappingAssetAssigned): store.create({'model_key': 'foyer', 'ifc_global_id': suffix, 'itemit_item_id': item})
+    assert any(row['original_mapping']['verified_snapshots']['ifc']['name'] == 'old' for row in store.list_history() if row.get('history_id') == result['history_id'])
+
+
 @pytest.mark.parametrize('v2_writes', ['false', 'true'])
 def test_repeated_display_name_updates_preserve_sources(emulator, monkeypatch, v2_writes):
     monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', emulator)
