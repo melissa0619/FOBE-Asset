@@ -21,7 +21,7 @@ def fixture(monkeypatch):
     monkeypatch.setattr(api, 'mapping_store', lambda: store)
     monkeypatch.setattr(api, 'load_verification_bundle', lambda: None)
     def snapshots(model, guid, item, bundle):
-        if item == 'new': return ({'ifc': original['ifc'], 'itemit': {'id': 'new', 'name': 'New asset'}}, available)
+        if item == 'new': return ({'ifc': original['ifc'], 'itemit': {'id': 'new', 'name': 'New asset', 'current_location': 'Black Box, D108C'}}, available)
         return original.copy(), available.copy()
     monkeypatch.setattr(api, 'source_snapshots', snapshots)
     payload = {'model_key': 'black', 'ifc_global_id': 'gid', 'source_revision': source_revision({'latest': original, 'available': available}), 'expected_version': 1, 'expected_lifecycle': 'life', 'reason': 'Deleted', 'operation_id': 'operation-123'}
@@ -52,6 +52,33 @@ def test_remap_requires_explicit_custom_name_choice(fixture):
     assert store.calls[0]['replacement']['verified_snapshots']['itemit']['id'] == 'new'
 
 
+def test_remap_rejects_cross_room_replacement(fixture, monkeypatch):
+    client, store, payload, row = fixture
+    original = {'ifc': {'ifc_name': 'Desk', 'ifc_type': 'IFCFURNISHINGELEMENT'}, 'itemit': None}
+    available = {'ifc': True, 'itemit': True}
+    def snapshots(model, guid, item, bundle):
+        if item == 'new': return ({'ifc': original['ifc'], 'itemit': {'id': 'new', 'current_location': 'D108G'}}, available)
+        return original, available
+    monkeypatch.setattr(api, 'source_snapshots', snapshots)
+    request = {**payload, 'replacement_itemit_item_id': 'new', 'display_name_policy': 'retain'}
+    assert client.post('/mappings/remap', json=request).status_code == 422
+    assert not store.calls
+
+
+def test_remap_ifc_rejects_another_room(fixture, monkeypatch):
+    client, store, payload, row = fixture
+    row['verification_status'] = 'IFC_DELETED'
+    original = {'ifc': None, 'itemit': {'id': 'old', 'current_location': 'Black Box, D108C'}}
+    available = {'ifc': True, 'itemit': True}
+    def snapshots(model, guid, item, bundle):
+        if model == 'white': return ({'ifc': {'ifc_type': 'IFCFURNISHINGELEMENT'}, 'itemit': original['itemit']}, available)
+        return original, available
+    monkeypatch.setattr(api, 'source_snapshots', snapshots)
+    request = {**payload, 'source_revision': source_revision({'latest': original, 'available': available}), 'replacement_model_key': 'white', 'replacement_ifc_global_id': 'new-guid', 'display_name_policy': 'retain'}
+    assert client.post('/mappings/remap', json=request).status_code == 422
+    assert not store.calls
+
+
 def test_unavailable_sources_allow_unlink_but_not_remap(fixture, monkeypatch):
     client, store, payload, row = fixture; headers = {'X-Verification-Token': 'test-secret'}
     monkeypatch.setattr(api, 'source_snapshots', lambda *args: ({'ifc': None, 'itemit': None}, {'ifc': False, 'itemit': True}))
@@ -62,7 +89,7 @@ def test_unavailable_sources_allow_unlink_but_not_remap(fixture, monkeypatch):
 def test_baseline_endpoint_revalidates_current_sources_and_passes_concurrency(fixture, monkeypatch):
     client, store, payload, row = fixture
     row.update(verification_status='BASELINE_REQUIRED', verified_snapshots=None, verification_version=3)
-    latest = {'ifc': {'name': 'Desk'}, 'itemit': {'name': 'Asset'}}
+    latest = {'ifc': {'name': 'Desk'}, 'itemit': {'name': 'Asset', 'current_location': 'Black Box, D108C'}}
     available = {'ifc': True, 'itemit': True}
     monkeypatch.setattr(api, 'load_verification_bundle', lambda: {'revision': 'fixture'})
     monkeypatch.setattr(api, 'source_snapshots', lambda *args: (latest, available))

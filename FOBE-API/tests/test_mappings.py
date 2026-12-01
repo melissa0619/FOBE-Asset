@@ -109,7 +109,7 @@ def database_with_inventory(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "MAPPING_STORE_FACTORY", lambda: store)
     monkeypatch.setattr(api, "IFC_INDEX_STORE", Index())
     monkeypatch.setattr(api, 'load_verification_bundle', lambda: {'revision': 'fixture'})
-    monkeypatch.setattr(api, 'source_snapshots', lambda model, guid, item, bundle: ({'ifc': {'ifc_global_id': guid, 'model_key': model}, 'itemit': {'id': item}}, {'ifc': True, 'itemit': True}))
+    monkeypatch.setattr(api, 'source_snapshots', lambda model, guid, item, bundle: ({'ifc': {'ifc_global_id': guid, 'model_key': model}, 'itemit': {'id': item, 'current_location': 'Foyer, D108'}}, {'ifc': True, 'itemit': True}))
     monkeypatch.setenv("FOBE_ENABLE_MAPPING_WRITES", "true")
     return store
 
@@ -287,6 +287,38 @@ def test_same_model_itemit_assignment_is_rejected_and_released_by_unmapping(tmp_
     assert "already mapped to another" in assigned.value.detail
     api.delete_mapping("foyer", "2aBcD3")
     assert api.create_mapping(api.MappingCreate(**{**payload("item-a"), "ifc_global_id": "other"}))["is_mapped"] is True
+
+
+def test_display_name_post_returns_verified_projection_and_preserves_pending_review(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from fastapi.testclient import TestClient
+
+    store = database_with_inventory(tmp_path, monkeypatch)
+    snapshots = {'ifc': {'ifc_name': 'Verified IFC', 'ifc_type': 'IFCFURNISHINGELEMENT'},
+                 'itemit': {'name': 'Verified asset', 'serial': 'VERIFIED-SERIAL'}}
+    changes = [{'source': 'itemit', 'field': 'serial', 'previous': 'VERIFIED-SERIAL', 'latest': 'NEW', 'type': 'MODIFIED'}]
+    store.create({'model_key': 'foyer', 'ifc_global_id': '2aBcD3', 'itemit_item_id': 'item-a',
+                  'mapping_status': 'CONFIRMED', 'verified_snapshots': deepcopy(snapshots),
+                  'verification_status': 'PENDING_VERIFICATION', 'detected_changes': deepcopy(changes)})
+    client = TestClient(api.app)
+    payload = {'model_key': 'foyer', 'ifc_global_id': '2aBcD3', 'display_name': 'First'}
+    monkeypatch.setenv('FOBE_ENABLE_MAPPING_WRITES', 'false')
+    assert client.post('/mappings/display-name', json=payload).status_code == 403
+    assert store.get('foyer', '2aBcD3').get('display_name') is None
+    monkeypatch.setenv('FOBE_ENABLE_MAPPING_WRITES', 'true')
+    for name in ('First', 'Second', 'Third'):
+        response = client.post('/mappings/display-name', json={**payload, 'display_name': name})
+        assert response.status_code == 200
+        result = response.json()
+        assert result['display_name'] == name and result['mapping_status'] == 'CONFIRMED'
+        assert result['ifc_verified_available'] and result['itemit_verified_available']
+        assert result['ifc_name'] == 'Verified IFC' and result['itemit_name'] == 'Verified asset'
+        assert result['itemit_serial'] == 'VERIFIED-SERIAL'
+        assert 'verified_snapshots' not in result and 'detected_changes' not in result
+        assert client.get('/mappings').json()[0] == result
+        stored = store.get('foyer', '2aBcD3')
+        assert stored['verified_snapshots'] == snapshots and stored['detected_changes'] == changes
+        assert stored['verification_status'] == 'PENDING_VERIFICATION'
 
 
 def test_confirmed_display_name_can_change_without_changing_identity(tmp_path, monkeypatch):

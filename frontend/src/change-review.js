@@ -2,7 +2,7 @@ export function matchesReview(row, filter, query = '') {
   const status = row.verification_status || 'BASELINE_REQUIRED';
   const changes = row.detected_changes || [];
   const restored = (row.restored_sources || []).length > 0 || changes.some(change => change.type === 'RESTORED');
-  const unavailable = status === 'UNABLE_TO_VERIFY' || (row.unavailable_sources || []).length > 0;
+  const unavailable = Boolean(row.room_issue) || status === 'UNABLE_TO_VERIFY' || (row.unavailable_sources || []).length > 0;
   if (filter === 'deleted' && !['ITEMIT_DELETED', 'IFC_DELETED', 'BOTH_DELETED'].includes(status)) return false;
   if (filter === 'unavailable' && !unavailable && !restored) return false;
   if (filter === 'modified' && !changes.some(change => change.type === 'MODIFIED') && !(status === 'PENDING_VERIFICATION' && !changes.length && !restored && !unavailable)) return false;

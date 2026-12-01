@@ -6,6 +6,27 @@ from concurrent.futures import ThreadPoolExecutor
 from unmapped_change_store import UnmappedChangeStore
 
 
+def test_fresh_monitor_does_not_replay_inventory_or_old_completed_events(tmp_path):
+    source = tmp_path / 'source.db'
+    with sqlite3.connect(source) as conn:
+        conn.execute('CREATE TABLE change_events (id INTEGER PRIMARY KEY, event_type TEXT, entity_id TEXT, previous_value TEXT, new_value TEXT, detected_at TEXT, sync_started_at TEXT)')
+        conn.execute('CREATE TABLE sync_runs (started_at TEXT, status TEXT, process_completed_at TEXT)')
+        conn.execute("INSERT INTO sync_runs VALUES ('old', 'SUCCESS', 'completed')")
+        conn.execute("INSERT INTO change_events VALUES (1, 'ITEM_UPDATED', 'a', '{\"name\":\"old\"}', '{\"name\":\"new\"}', 't', 'old')")
+    store = UnmappedChangeStore(tmp_path / 'fresh-monitor.db', source)
+    bundle = {'revision': 'r1', 'models': {'black': [{'ifc_global_id': 'g', 'ifc_name': 'Existing'}]}}
+    assert store.process_ifc(bundle, set()) == 0
+    assert store.process_itemit_events(set()) == 0
+    assert store.process_ifc(bundle, set()) == 0
+    assert store.process_itemit_events(set()) == 0
+    assert store.current(set(), set()) == []
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute('SELECT count(*) FROM lifecycle_reconciliation').fetchone()[0] == 0
+        assert conn.execute("SELECT value FROM monitor_metadata WHERE key='itemit_event_cursor'").fetchone()[0] == '1'
+    with sqlite3.connect(source) as conn:
+        assert conn.execute('SELECT count(*) FROM change_events').fetchone()[0] == 1
+
+
 def test_event_cutoff_location_and_retry(tmp_path):
     source = tmp_path / 'source.db'
     with sqlite3.connect(source) as conn:

@@ -21,6 +21,7 @@ test('isolated browser, gateway, FastAPI, SQLite and Firestore mapping lifecycle
   if (!fs.existsSync(emulatorJar) || !fs.existsSync(openssl)) throw Error('Isolated test requires cached Firestore emulator JAR and Git OpenSSL');
   for (const dir of ['FOBE-API', 'api', 'storage', 'handlers']) await fsp.cp(path.join(root, dir), path.join(temp, dir), { recursive: true, filter: source => !/(__pycache__|[\\/]tests(?:[\\/]|$))/.test(source) });
   await fsp.copyFile(path.join(root, 'main.py'), path.join(temp, 'main.py'));
+  await fsp.mkdir(path.join(temp, 'config')); await fsp.copyFile(path.join(root, 'config', 'rooms.json'), path.join(temp, 'config', 'rooms.json'));
   await fsp.mkdir(path.join(temp, 'data'), { recursive: true }); await fsp.mkdir(path.join(temp, 'public', 'ifc-index'), { recursive: true });
   const guid = '0abcdefghijklmnopqrstu'; const sourceHash = 'a'.repeat(64);
   const index = { schemaVersion: '1.0', modelKey: 'black', sourceSha256: sourceHash, elementCount: 1, elements: [{ identity: { modelKey: 'black', globalId: guid }, name: 'Fixture Desk', ifcType: 'IFCFURNISHINGELEMENT', candidate: { classification: 'LIKELY_ASSET' } }] };
@@ -38,7 +39,8 @@ test('isolated browser, gateway, FastAPI, SQLite and Firestore mapping lifecycle
     if (pathname === '/v1/items') data = sourceItems;
     else if (pathname === '/v1/collections') data = collections;
     else if (pathname === '/v1/collection-profiles') data = [{ id: 'test-collection', items: { total: 0, results: [] } }];
-    else if (pathname !== '/v1/items/usage/locations') { res.writeHead(404); res.end(); return; }
+    else if (pathname === '/v1/items/usage/locations') data = sourceItems.map(item => ({ id: item.id, usage: { location: 'Black Box, D108C', to: null } }));
+    else { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ total: data.length, results: data })); });
   const indexServer = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => { if (req.url === '/manifest.json') res.end(manifest); else if (req.url.endsWith('.index.json') && indexTexts[req.url.slice(1, -11)]) res.end(indexTexts[req.url.slice(1, -11)]); else { res.writeHead(404); res.end(); } });
   const reservePort = async () => { const s = net.createServer(); await new Promise(resolve => s.listen(0, '127.0.0.1', resolve)); const port = s.address().port; await new Promise(resolve => s.close(resolve)); return port; };
@@ -62,7 +64,7 @@ test('isolated browser, gateway, FastAPI, SQLite and Firestore mapping lifecycle
   try {
     start('java', ['-jar', emulatorJar, '--host', '127.0.0.1', '--port', String(emulatorPort), '--project_id', project, '--single_project_mode', 'true']);
     await wait(`http://127.0.0.1:${emulatorPort}/`);
-    stage = 'seeding SQLite'; const seed = 'from storage.database import save_initial_baseline; import json; from datetime import datetime,timezone; save_initial_baseline(json.loads(' + JSON.stringify(JSON.stringify(items)) + '), json.loads(' + JSON.stringify(JSON.stringify(collections)) + '), {}, run_started_at=datetime.now(timezone.utc).isoformat())';
+    stage = 'seeding SQLite'; const seed = 'from storage.database import save_initial_baseline; import json; from datetime import datetime,timezone; save_initial_baseline(json.loads(' + JSON.stringify(JSON.stringify(items)) + '), json.loads(' + JSON.stringify(JSON.stringify(collections)) + '), {"old-asset":"Black Box, D108C", "replacement-asset":"Black Box, D108C"}, run_started_at=datetime.now(timezone.utc).isoformat())';
     const seeded = spawnSync(python, ['-c', seed], { cwd: temp, env, encoding: 'utf8' }); if (seeded.status !== 0) throw Error(`Isolated SQLite seed failed: ${seeded.stderr}`);
     stage = 'starting FastAPI'; start(python, ['-m', 'uvicorn', 'main:app', '--app-dir', path.join(temp, 'FOBE-API'), '--host', '127.0.0.1', '--port', String(apiPort)]);
     await wait(`http://127.0.0.1:${apiPort}/health`);

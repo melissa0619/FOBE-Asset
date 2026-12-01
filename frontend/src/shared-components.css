@@ -15,8 +15,7 @@
 .change-review-table td:nth-child(2) { background: var(--fobe-row); }
 .inspector-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 .asset-selection .selection-ifc { gap: 8px; }
-.asset-selection .ifc-type, .review-summary { color: var(--fobe-text-secondary); }
-.review-summary { margin: 0; }
+.asset-selection .ifc-type { color: var(--fobe-text-secondary); }
 .change-review-list, .change-review-detail { gap: 12px; }
 .change-review { padding: 2px 4px 4px 2px; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--fobe-accent); outline-offset: 2px; }

@@ -94,6 +94,13 @@ function renderAssetSelection() {
     if (resolvedMatches.length === 1) {
       const mapping = resolvedMatches[0];
       const title = document.createElement('p'); title.className = 'inspector-field'; const label = document.createElement('b'); label.textContent = 'Saved display name'; const name = document.createElement('span'); name.textContent = mapping.display_name || mappingDisplayName(mapping, null, element); title.append(label, name); container.append(title);
+      const asset = verifiedItemitAsset(mapping);
+      for (const [field, value] of [['itemit asset', asset?.name], ['Serial', asset?.serial], ['Location', asset?.current_location]]) {
+        const row = document.createElement('p'); row.className = 'inspector-field';
+        const heading = document.createElement('b'); heading.textContent = field;
+        const content = document.createElement('span'); content.textContent = value || 'Not available';
+        row.append(heading, content); container.append(row);
+      }
       const button = document.createElement('button'); button.type = 'button'; button.className = 'mapping-inspector-action'; button.textContent = 'View mapping';
       button.addEventListener('click', () => navigateToIfcMapping({ modelKey: mapping.model_key, ifcGlobalId: mapping.ifc_global_id })); container.append(button);
     }
@@ -134,8 +141,6 @@ function selectIfcContext(modelKey, ifcGlobalId) {
   setSideTab('assets-pane'); renderAssets();
 }
 function clearIfcContext() { selectIfcContext(null, null); }
-function collectionIds(asset) { return (asset?.collection_memberships || asset?.collections || []).map(value => typeof value === 'string' ? value : value?.id).filter(Boolean); }
-function inCollection(asset, collectionId) { return !collectionId || collectionIds(asset).includes(collectionId); }
 function availableAssetsForCollectionNode(nodeId) {
   return state.assets.filter(asset => !nodeId || assetMatchesCollectionNode(asset, state.hierarchy, nodeId));
 }
@@ -393,6 +398,7 @@ async function focusMapping(mapping, asset) {
   } finally {
     state.suppressViewerSelection = false;
   }
+  selectIfcContext(mapping.model_key, mapping.ifc_global_id);
   $('selected-element').textContent = `${itemName(asset)} ↔ ${mapping.ifc_global_id}`;
   return true;
 }
@@ -406,14 +412,6 @@ function navigateToIfcMapping({ modelKey, ifcGlobalId }) {
   url.searchParams.set('model_key', modelKey);
   url.searchParams.set('ifc_global_id', ifcGlobalId);
   window.location.assign(url);
-}
-function makeSelectedIfcCardNavigable(container, selection) {
-  container.setAttribute('role', 'link'); container.tabIndex = 0;
-  container.title = 'Open this IFC element in Asset Mapping';
-  container.onclick = () => navigateToIfcMapping(selection);
-  container.onkeydown = event => {
-    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigateToIfcMapping(selection); }
-  };
 }
 function escapeHtml(value) { const node = document.createElement('span'); node.textContent = String(value); return node.innerHTML; }
 async function setView(type) {

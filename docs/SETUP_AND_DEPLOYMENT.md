@@ -17,7 +17,9 @@ The synchronizer creates its SQLite database on an authorized initial run: `.\.v
 
 ## Local application
 
-Start FastAPI with `.\.venv\Scripts\python.exe .\FOBE-API\scripts\start_api.py`. `FOBE_API_HOST` and `FOBE_API_PORT` default to `127.0.0.1` and `8000`. Start the separately maintained Node-RED flow, normally on port `1880`, and make its upstream port match FastAPI. Verify `/health` directly and `/api/health` through Node-RED. Then run `npm run dev` and open `/AssetManagement/`; Asset Mapping is `/AssetManagement/asset-mapping.html`.
+Start FastAPI with `.\.venv\Scripts\python.exe .\FOBE-API\scripts\start_api.py`. `FOBE_API_HOST` and `FOBE_API_PORT` default to `127.0.0.1` and `8001`; set `FOBE_API_PORT=8000` in the root `.env` for personal development. Start the separately maintained Node-RED flow, normally on port `1880`, and make its upstream port match FastAPI. Verify `/health` directly and `/api/health` through Node-RED. Then run `npm run dev` and open `/AssetManagement/`; Asset Mapping is `/AssetManagement/asset-mapping.html`.
+
+These are personal development defaults, not proof of the FOBE workstation's configuration. On the deployment workstation, confirm the FastAPI and Node-RED ports, upstream forwarding, proxy-server authentication and CORS, and Cloudflare ingress and tunnel-log ownership with the teammate responsible for those components. Do not assume the external proxy authenticates users.
 
 Vite uses `FOBE_NODE_RED_TARGET` when set, otherwise `http://127.0.0.1:1880`. Production uses the public HTTPS `/api` endpoint in `config/backend.json`, which is not a secret store. The normal application does not require a maintenance gateway or verification token.
 
@@ -54,7 +56,7 @@ The example uses safe defaults and comments out optional paths and deployment-on
 | `FOBE_PUBLISHED_IFC_INDEX_URL` | `load_verification_bundle`: remote published verification bundle | Unset; optional; the local bundle override takes precedence. Excel export reads a local bundle. |
 | `IFC_SOURCE_DIR` | `scripts/generate-ifc-index.mjs`, `main`: IFC source directory | `<repository>/ifc-source`; optional override. |
 | `IFC_INDEX_OUTPUT_DIR` | `scripts/generate-ifc-index.mjs`, module initialization: output directory | `<working directory>/public/ifc-index`; optional for controlled publishing. |
-| `FOBE_API_HOST`, `FOBE_API_PORT` | `FOBE-API/scripts/start_api.py`: Windows API bind address and port | `127.0.0.1`, `8000`; optional. |
+| `FOBE_API_HOST`, `FOBE_API_PORT` | `FOBE-API/scripts/start_api.py`: Windows API bind address and port | `127.0.0.1`, `8001`; set `8000` for local development. |
 | `FOBE_NODE_RED_TARGET` | `vite.config.js`: local `/api` proxy target | `http://127.0.0.1:1880`; optional and development-only. |
 | `GITHUB_TOKEN`, `REPO_OWNER`, `REPO_NAME` | `scripts/watch-tunnel.cjs`, `start`: publish runtime config | Unset; required for watcher GitHub publication. |
 | `GITHUB_BRANCH` | watcher `start`: target branch | `main`; optional. |
@@ -74,9 +76,9 @@ The active flow is external to this repository. Forward the methods, path and qu
 
 Use the existing `npm run generate:ifc-index` only after confirming the IFC sources. It reads `<repository>/ifc-source` by default; `IFC_SOURCE_DIR` overrides this for isolated testing. The generator expects `building.ifc`, `foyer.ifc`, `black-room.ifc`, `white-room.ifc` and `research-room.ifc`. For a safe candidate, set `IFC_INDEX_OUTPUT_DIR` to a temporary directory, validate it with `local_index_bundle`, compare identities and obtain approval before publication. Refresh never processes raw IFC or regenerates models.
 
-`npm run build` intentionally replaces root Pages assets and copies `public/fragments`, `public/ifc-index`, `public/wasm` and `public/worker.mjs` to root. It preserves `config/backend.json`. Review the currently different root and public IFC bundles before a controlled build and deployment. The GitHub Pages base is `/AssetManagement/`. Never run a deployment build merely to test; use a separate Vite `--outDir` for validation.
+`npm run build` intentionally replaces root Pages assets and copies `public/fragments`, `public/ifc-index`, `public/wasm` and `public/worker.mjs` to root. It preserves `config/backend.json`. Validate both IFC bundles and review any differences before a controlled build and deployment. The GitHub Pages base is `/AssetManagement/`. Never run a deployment build merely to test; use a separate Vite `--outDir` for validation.
 
-At the cleanup audit, the root manifest was generated on 6 November 2026 and had no `indexSha256` values; the local `public/ifc-index` manifest was generated on 27 November 2026 and had five. Source SHA-256 values matched for every model. Comparing root to public, building had 1,356 versus 1,353 elements (three removed), foyer 431 versus 430 (one removed), black 536 versus 535 (one removed), white 523 versus 521 (two removed), and research 142 versus 142. There were no additions or changed records among common identities. The seven removed records were the previously identified invalid style names. Do not copy either bundle during routine cleanup; review a full bundle and mapping compatibility before an explicitly approved Pages build. Fragments, WASM and worker copies matched at audit time.
+During an earlier cleanup audit, the root bundle lacked index hashes and contained seven invalid style-name identities. That is historical context, not the current bundle status. The later local audit verified SHA-256 hashes for all five indexes in both root and `public/ifc-index`; revalidate before each publication rather than assuming the copies remain identical. Review full bundle and mapping compatibility before an approved Pages build.
 
 Removed identities by model: building — `Concrete, Cast In Situ`, `Laminate, Ivory, Matte`, `Photoluminescent Green`; foyer — `Photoluminescent Green`; black — `Concrete, Cast In Situ`; white — `Concrete, Cast In Situ`, `Laminate, Ivory, Matte`; research — none. These labels are material/style names, not valid IFC GlobalIds.
 
@@ -105,17 +107,19 @@ The separate legacy maintenance gateway has been retired. The legacy SQLite-to-F
 
 # Windows single-task startup (implementation under validation)
 
-The proposed `FOBE Asset Management` startup task runs `scripts\start_all.bat` in the foreground. Its controller supervises the existing FastAPI launcher and tunnel watcher; Node-RED and Cloudflare remain the teammate's responsibility. The controller uses Monday 04:00 Asia/Kuala_Lumpur and reads the existing `sync_runs` completion marker to satisfy the latest due occurrence. Successful manual synchronization after the due time can satisfy it. It does not use seven days after the last run. The existing itemit lock and `run_sync.cmd` remain in use. No new scheduling environment variables are required.
+The `FOBE Asset Management` startup task is designed to run `scripts\start_all.bat` in the foreground. It was observed running on the personal development computer; this does not confirm installation or acceptance on the FOBE workstation. Its controller supervises the existing FastAPI launcher and tunnel watcher; Node-RED and Cloudflare remain the teammate's responsibility. The controller uses Monday 04:00 Asia/Kuala_Lumpur and reads the existing `sync_runs` completion marker to satisfy the latest due occurrence. Successful manual synchronization after the due time can satisfy it. It does not use seven days after the last run. The existing itemit lock and `run_sync.cmd` remain in use. No new scheduling environment variables are required.
+
+The deployment branch also supplies `scripts\install_startup_task.bat`, which directly registers an ONLOGON task and is not a preview. The separate `FOBE-API\scripts\install_sync_task.ps1` registers a weekly task; do not run it alongside the controller schedule without first resolving duplicate ownership. Neither script was executed during the merge.
 
 Preview only, without changing Task Scheduler:
 
 ```powershell
-.\scripts\install_startup_task.bat
+.\scripts\install_startup_task.ps1
 ```
 
 Before installation, export the existing `FOBE API Server` and `FOBE Asset Synchronization` tasks using Task Scheduler and identify the existing watcher launcher. Obtain explicit approval before disabling or replacing them. The installer refuses to apply while either named old task remains enabled. Account credentials are requested interactively by Windows; do not put a password in a script. An authorized account must be able to run at startup without interactive login and access the repository, `.venv`, Node.js, Firebase credentials, SQLite, the teammate's tunnel log and network. The dry-run does not verify these permissions.
 
-After the old services and watcher are safely retired and migration is explicitly approved, installation is requested with `scripts\install_startup_task.bat -Apply`. `-Replace` additionally permits replacing the new task. The installer does not migrate, disable, stop or remove old services. To roll back, stop the new controller with `scripts\stop_all.bat`, disable the new task, and restore or re-enable the previously exported tasks and identified watcher launcher. Confirm an active synchronization is complete before changing process ownership.
+After the old services and watcher are safely retired and migration is explicitly approved, installation is requested with `scripts\install_startup_task.ps1 -Apply`. `-Replace` additionally permits replacing the new task. The installer does not migrate, disable, stop or remove old services. To roll back, stop the new controller with `scripts\stop_all.bat`, disable the new task, and restore or re-enable the previously exported tasks and identified watcher launcher. Confirm an active synchronization is complete before changing process ownership.
 
 Manual commands: `scripts\start_all.bat` runs the controller in the foreground; `scripts\check_services.bat` reports status; `scripts\stop_all.bat` requests shutdown; and `scripts\sync_now.bat` invokes the existing synchronization launcher. These commands are operational: do not run them against a live installation until migration is approved. The stop request waits while the synchronization lock exists; investigate uncertain or stale locks rather than removing them by age.
 
@@ -132,7 +136,7 @@ Export-ScheduledTask -TaskName 'FOBE API Server' | Set-Content -Encoding UTF8 (J
 Export-ScheduledTask -TaskName 'FOBE Asset Synchronization' | Set-Content -Encoding UTF8 (Join-Path $backupDir 'sync.xml')
 Get-ScheduledTask -TaskName 'FOBE API Server','FOBE Asset Synchronization' | Format-List *
 Get-ScheduledTaskInfo -TaskName 'FOBE API Server','FOBE Asset Synchronization'
-.\scripts\install_startup_task.bat
+.\scripts\install_startup_task.ps1
 ```
 
 Inspect the sync lock and wait for any manual or scheduled sync to finish. Identify the watcher launcher and its owner; stop only the verified old watcher and API after separate migration approval. Do not stop Node-RED or Cloudflare. Once their current processes are safely retired, disable the two old triggers and install the new task:
@@ -140,7 +144,7 @@ Inspect the sync lock and wait for any manual or scheduled sync to finish. Ident
 ```powershell
 Disable-ScheduledTask -TaskName 'FOBE API Server'
 Disable-ScheduledTask -TaskName 'FOBE Asset Synchronization'
-.\scripts\install_startup_task.bat -Apply
+.\scripts\install_startup_task.ps1 -Apply
 Start-ScheduledTask -TaskName 'FOBE Asset Management'
 .\scripts\check_services.bat
 ```
@@ -156,9 +160,12 @@ Enable-ScheduledTask -TaskName 'FOBE Asset Synchronization'
 Start-ScheduledTask -TaskName 'FOBE API Server'
 ```
 
-The existing synchronization task remains configured hourly after rollback. If the old tasks were removed, use the exported XML with `Register-ScheduledTask` and supply the original authorized account and password interactively; validate its principal before enabling it. No automatic script in this project stops the legacy watcher because its ownership and restart method must be verified on the target computer.
+After rollback, verify the restored synchronization task's actual trigger against the exported definition; do not assume its frequency. If the old tasks were removed, use the exported XML with `Register-ScheduledTask` and supply the original authorized account and password interactively; validate its principal before enabling it. No automatic script in this project stops the legacy watcher because its ownership and restart method must be verified on the target computer.
 
 The controller passes the scheduled occurrence to `run_sync.cmd --scheduled-due <ISO-8601-time>`. After acquiring the existing sync lock, `main.py` reads the completed-run marker again before contacting itemit. If a manual run already satisfied that occurrence, it exits **76** without contacting itemit or recording another success. Existing meanings remain 0 (completed), 75 (busy or uncertain lock), and 1 (failed). Ordinary manual runs do not use the scheduled-occurrence check. The controller rechecks history after every outcome.
 
 
 Before controlled deployment acceptance, verify: the authorized account can run without login and access Python, Node.js, `.env`, Firebase credentials, SQLite and logs; `TUNNEL_LOG_PATH` points to the teammate's current Cloudflare log; identify and retire the existing watcher launcher only with approval; confirm Node-RED and FastAPI upstream ports; ensure only one GitHub endpoint publisher exists; export the existing task definitions; rehearse the documented manual rollback; and verify service health and the weekly schedule after a desktop restart. An XML task export does not contain saved account passwords.
+
+
+Deploy `config/rooms.json` with FastAPI and forward Node-RED `GET /api/rooms` to FastAPI `GET /rooms`. Restart or reload clients after updating it; invalid configuration blocks mappings. Verify gateway routing with the teammate before deployment.
