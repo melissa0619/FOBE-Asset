@@ -21,6 +21,15 @@ export function displayValue(value) {
   return String(value);
 }
 
+export function propertyLabel(field) {
+  return ({ ifc_name: 'Element name', ifc_type: 'IFC type', ifc_description: 'Description', ifc_object_type: 'Object type', ifc_tag: 'Tag', ifc_classification: 'Classification', name: 'Asset name', serial: 'Serial number', description: 'Description', type: 'Asset type', current_location: 'Location', location: 'Location', collections: 'Collections', archived: 'Archived status' })[field] || String(field || '').replaceAll('_', ' ');
+}
+
+export function propertyValue(field, value) {
+  if (field === 'archived' && typeof value === 'boolean') return value ? 'Archived' : 'Active';
+  return displayValue(value);
+}
+
 export function createVerificationAction({ verify, confirm, reload }) {
   let submitting = false;
   return async row => {

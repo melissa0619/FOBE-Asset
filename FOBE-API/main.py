@@ -556,7 +556,9 @@ def export_mapped_assets_csv(report: Literal['complete', 'confirmed', 'changes']
                 raise HTTPException(status_code=503, detail='Change monitoring data is unavailable')
             with sqlite3.connect(f'file:{monitor.path.resolve().as_posix()}?mode=ro', uri=True) as conn:
                 conn.row_factory = sqlite3.Row
-                monitor_rows = conn.execute('''SELECT h.*, c.model_key AS current_model_key, c.source_name AS current_source_name, c.updated_at AS current_updated_at FROM informational_current c JOIN informational_history h ON h.id=c.history_id''').fetchall()
+                current_columns = {row['name'] for row in conn.execute('PRAGMA table_info(informational_current)')}
+                current_changes = 'c.current_changes_json' if 'current_changes_json' in current_columns else 'NULL'
+                monitor_rows = conn.execute(f'''SELECT h.*, c.model_key AS current_model_key, c.source_name AS current_source_name, c.updated_at AS current_updated_at, {current_changes} AS current_changes_json FROM informational_current c JOIN informational_history h ON h.id=c.history_id''').fetchall()
             cutoffs = {}
             for archive in archives:
                 previous = archive.get('original_mapping') or {}
@@ -570,7 +572,10 @@ def export_mapped_assets_csv(report: Literal['complete', 'confirmed', 'changes']
                 if row['source_category'] == 'ifc': identity = json.loads(identity)[1]
                 identity_key = (row['source_category'], row['current_model_key'] if row['source_category'] == 'ifc' else None, identity)
                 if row['current_updated_at'] <= cutoffs.get(identity_key, ''): continue
-                unmapped.append({'source_category': row['source_category'], 'source_identity': identity, 'model_key': row['current_model_key'], 'source_name': row['current_source_name'], 'changed_fields': json.loads(row['changed_fields_json']), 'detected_at': row['detected_at']})
+                from storage.change_properties import recorded_changes
+                fields = recorded_changes(row['source_category'], json.loads(row['current_changes_json'] or row['changed_fields_json']))
+                if not fields: continue
+                unmapped.append({'source_category': row['source_category'], 'source_identity': identity, 'model_key': row['current_model_key'], 'source_name': row['current_source_name'], 'changed_fields': fields, 'detected_at': row['detected_at']})
             assets = inventory_assets(active_only=False, limit=None)
             reports = build_reports(mappings, records, assets, unmapped)
             columns, rows = reports[report]
@@ -758,6 +763,8 @@ def pending_mapping_verification(x_verification_token: str | None = Header(defau
         result = []
         for row in rows:
             enriched = {**row, 'mapping_lifecycle_id': mapping_lifecycle_id(row)}
+            from storage.change_properties import meaningful_mapped_changes
+            enriched['detected_changes'] = meaningful_mapped_changes(row.get('detected_changes'))
             if locations is None:
                 enriched['room_issue'] = 'unknown'
             elif row.get('itemit_item_id') in locations:
@@ -767,7 +774,8 @@ def pending_mapping_verification(x_verification_token: str | None = Header(defau
                     enriched.update(room_issue=room_state, room_current_location=location)
             else:
                 enriched['room_issue'] = 'unknown'
-            if row.get('verification_status', 'BASELINE_REQUIRED') != 'VERIFIED' or enriched.get('room_issue'):
+            status_value = row.get('verification_status', 'BASELINE_REQUIRED')
+            if (status_value not in ('VERIFIED', 'PENDING_VERIFICATION') or enriched['detected_changes'] or row.get('restored_sources') or row.get('unavailable_sources') or enriched.get('room_issue')):
                 result.append(enriched)
         return result
     except MappingStoreUnavailable as error:

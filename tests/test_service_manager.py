@@ -474,7 +474,7 @@ $script:calls | ForEach-Object { Write-Output $_ }
         guide = (Path(manager.__file__).parents[1] / 'docs' / 'SETUP_AND_DEPLOYMENT.md').read_text(encoding='utf-8')
         section = guide.split('### Future migration and rollback commands', 1)[1]
         self.assertLess(section.index('Export-ScheduledTask'), section.index('Disable-ScheduledTask'))
-        self.assertLess(section.index("Disable-ScheduledTask -TaskName 'FOBE Asset Synchronization'"), section.index('install_startup_task.bat -Apply'))
+        self.assertLess(section.index("Disable-ScheduledTask -TaskName 'FOBE Asset Synchronization'"), section.index('install_startup_task.ps1 -Apply'))
         self.assertIn("Enable-ScheduledTask -TaskName 'FOBE API Server'", section)
         self.assertIn("Enable-ScheduledTask -TaskName 'FOBE Asset Synchronization'", section)
         self.assertIn('Do not stop Node-RED or Cloudflare', section)

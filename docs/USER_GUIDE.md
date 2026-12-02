@@ -16,6 +16,8 @@ Confirmed mappings show last verified source values. Change Review shows newer v
 
 Open **Change Review** to inspect detected changes. Expand a record to compare last verified and latest values. Verify changes after reviewing them. **Review later** leaves the change pending. Unmapped modifications are informational and do not require verification. A legacy mapping without a verified baseline is handled in Mapping Review by explicitly establishing its baseline. Deletion and availability warnings require attention; they do not automatically remove a relationship.
 
+The review tracks IFC name, type, description, object type, tag and classification; for ItemIT it tracks name, serial, description, type, location, collections and archived status. Changes to an unmapped item are grouped by property, showing the earliest recorded value and latest value. Collection changes appear once, using collection names. Geometry and IFC property-set changes are not currently tracked.
+
 To unmap a confirmed relationship, use its Mapping Review action, enter a reason and confirm. The system archives the relationship and retains the original source records. Eligible replacement actions are available where supported.
 
 ## Common messages
