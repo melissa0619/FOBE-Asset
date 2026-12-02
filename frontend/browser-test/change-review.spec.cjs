@@ -437,11 +437,14 @@ test('remap asset requires explicit selection and custom name decision', async (
   const fixture = await installMocks(page, true, { resolution: true, record: { verification_status: 'ITEMIT_DELETED' } });
   await page.goto(base + 'asset-mapping.html'); await page.getByRole('button', { name: 'Refresh data' }).click();
   await page.getByRole('button', { name: /Fixture: Display/ }).click();
+  await expect(page.getByLabel('Replacement itemit asset')).toBeHidden();
+  await page.getByRole('button', { name: 'Remap asset' }).click();
+  await expect(page.getByLabel('Replacement itemit asset')).toBeVisible();
   await page.getByLabel('Resolution reason').fill('Replace removed item');
   await page.getByLabel('Replacement itemit asset').selectOption('replacement-asset');
   await page.getByLabel('Custom display name').selectOption('retain');
   await expect(page.getByText(/Proposed display name:/)).toContainText('Fixture: Display');
-  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: 'Remap asset' }).click();
+  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: 'Confirm remap' }).click();
   await expect(page.getByText('Mapping replaced and archived.')).toBeVisible();
   expect(fixture.resolutions()[0].payload.replacement_itemit_item_id).toBe('replacement-asset');
   expect(fixture.resolutions()[0].payload.display_name_policy).toBe('retain');
@@ -451,13 +454,28 @@ test('remap IFC requires a selected room-model element', async ({ page }) => {
   const fixture = await installMocks(page, true, { resolution: true, record: { verification_status: 'IFC_DELETED' } });
   await page.goto(base + 'asset-mapping.html'); await expect(page.locator('#ifc-list .list-row').first()).toBeVisible();
   await page.getByRole('button', { name: 'Refresh data' }).click(); await page.getByRole('button', { name: /Fixture: Display/ }).click();
+  await expect(page.getByLabel('Replacement model')).toBeHidden();
+  await expect(page.getByLabel('Replacement IFC element')).toBeHidden();
+  await page.getByRole('button', { name: 'Remap IFC element' }).click();
+  await expect(page.getByLabel('Replacement model')).toBeVisible();
   await page.getByLabel('Resolution reason').fill('Replace missing element');
   await page.getByLabel('Replacement IFC element').selectOption({ index: 1 });
   await page.getByLabel('Custom display name').selectOption('regenerate');
-  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: 'Remap IFC element' }).click();
+  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: 'Confirm remap' }).click();
   await expect(page.getByText('Mapping replaced and archived.')).toBeVisible();
   expect(fixture.resolutions()[0].payload.replacement_model_key).not.toBe('building');
   expect(fixture.resolutions()[0].payload.replacement_ifc_global_id).toBeTruthy();
+});
+
+test('unlink deleted IFC without selecting a replacement model', async ({ page }) => {
+  const fixture = await installMocks(page, true, { resolution: true, record: { verification_status: 'IFC_DELETED' } });
+  await page.goto(base + 'asset-mapping.html'); await page.getByRole('button', { name: 'Refresh data' }).click();
+  await page.getByRole('button', { name: /Fixture: Display/ }).click();
+  await expect(page.getByLabel('Replacement model')).toBeHidden();
+  await page.getByLabel('Resolution reason').fill('Element removed');
+  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: 'Unlink mapping' }).click();
+  await expect(page.getByText('Mapping unlinked and archived.')).toBeVisible();
+  expect(fixture.resolutions()).toHaveLength(1);
 });
 
 test('stale resolution remains pending without an automatic retry', async ({ page }) => {

@@ -8,7 +8,7 @@ def test_detects_changes_without_mutating_baseline():
     original = deepcopy(baseline)
     result = compare_sources(baseline, {"ifc": {"name": "Desk"}, "itemit": {"name": "New", "location": "B"}}, {"ifc": True, "itemit": True})
     assert result["status"] == "PENDING_VERIFICATION"
-    assert {change["field"] for change in result["changes"]} == {"name", "location"}
+    assert {change["field"] for change in result["changes"]} == {"name", "current_location"}
     assert baseline == original
 
 

@@ -9,6 +9,10 @@ from copy import deepcopy
 import hashlib
 import json
 from typing import Any
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])) if str(Path(__file__).resolve().parents[1]) not in sys.path else None
+from storage.change_properties import differences, display_value
 
 
 def source_revision(latest: dict[str, Any]) -> str:
@@ -56,9 +60,8 @@ def compare_sources(verified: dict[str, Any] | None, latest: dict[str, Any],
         elif before is None:
             changes.append({"source": source, "field": None, "type": "RESTORED", "previous": None, "latest": deepcopy(after)})
         else:
-            for field in sorted(set(before) | set(after)):
-                if before.get(field) != after.get(field):
-                    changes.append({"source": source, "field": field, "type": "MODIFIED", "previous": deepcopy(before.get(field)), "latest": deepcopy(after.get(field))})
+            for field, values in sorted(differences(source, before, after).items()):
+                changes.append({"source": source, "field": field, "type": "MODIFIED", "previous": deepcopy(display_value(field, values["previous"])), "latest": deepcopy(display_value(field, values["latest"]))})
     # Confirmed absence takes priority over ordinary modification.  An
     # unavailable source is intentionally absent from ``missing``.
     if len(missing) == 2:

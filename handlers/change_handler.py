@@ -33,6 +33,7 @@ def item_fields(item):
         "name": item.get("name"),
         "serial": item.get("serial"),
         "description": item.get("description") or "",
+        "type": item.get("type"),
         "archived": bool(item.get("archived", False)),
     }
 
@@ -240,6 +241,9 @@ def sync_snapshot(
         for item_id, item in new_items.items():
             old_entry = stored_items.get(item_id)
             latest_fields = item_fields(item)
+            old_fields = item_fields(old_entry[0]) if old_entry else None
+            if old_entry and 'type' not in old_entry[0]:
+                old_fields['type'] = latest_fields['type']
             if old_entry is None:
                 add_event(
                     "ITEM_ADDED", "ITEM", item_id, None,
@@ -250,10 +254,10 @@ def sync_snapshot(
                     "ITEM_RESTORED", "ITEM", item_id,
                     item_fields(old_entry[0]), latest_fields,
                 )
-            elif item_fields(old_entry[0]) != latest_fields:
+            elif old_fields != latest_fields:
                 add_event(
                     "ITEM_UPDATED", "ITEM", item_id,
-                    item_fields(old_entry[0]), latest_fields,
+                    old_fields, latest_fields,
                 )
 
             conn.execute(
