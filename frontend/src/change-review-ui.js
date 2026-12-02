@@ -1,4 +1,4 @@
-import { matchesReview, canVerify, displayValue, createVerificationAction } from './change-review.js';
+import { matchesReview, canVerify, displayValue, propertyLabel as friendlyPropertyLabel, propertyValue, createVerificationAction } from './change-review.js';
 import { makeSearchableSelect } from './searchable-select.js';
 import { mappingDisplayName } from './mapping-presentation.js';
 import { roomCompatibility } from './room-resolution.js';
@@ -26,7 +26,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
   const key = row => `${row.model_key}\u0000${row.ifc_global_id}`;
   const node = (tag, value, className) => { const el = document.createElement(tag); if (value != null) el.textContent = value; if (className) el.className = className; return el; };
   const label = status => ({ VERIFIED: 'Verified', CONFIRMED: 'Confirmed', UNABLE_TO_VERIFY: 'Data unavailable', PENDING_VERIFICATION: 'Awaiting review', BASELINE_REQUIRED: 'Initial review required', IFC_DELETED: 'IFC element deleted', ITEMIT_DELETED: 'itemit asset deleted', BOTH_DELETED: 'Both sources deleted' }[status] || 'Review required');
-  const propertyLabel = (field, source) => { const cell = node('th'); cell.append(node('span', String(field || '').replaceAll('_', ' ')), node('span', source === 'ifc' ? 'IFC' : 'itemit', 'review-property-source')); return cell; };
+  const propertyLabel = (field, source) => { const cell = node('th'); cell.append(node('span', friendlyPropertyLabel(field)), node('span', source === 'ifc' ? 'IFC' : 'ItemIT', 'review-property-source')); return cell; };
   function toggleRecord(recordKey) {
     const scrollTop = reviewBody.scrollTop;
     selected = selected === recordKey ? null : recordKey;
@@ -81,7 +81,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
       detail.append(node('p', 'Informational only. No verification or mapping action is required.', 'change-review-warning'));
       const table = node('table', null, 'change-review-table'); const head = node('thead'); const header = node('tr');
       for (const title of ['Source / field', 'Previous', 'Latest']) header.append(node('th', title)); head.append(header); table.append(head); const body = node('tbody');
-      for (const [field, change] of Object.entries(unmapped.changed_fields || {})) { const tr = node('tr'); tr.append(propertyLabel(field, unmapped.source_category), node('td', displayValue(change.previous)), node('td', displayValue(change.latest))); body.append(tr); }
+      for (const [field, change] of Object.entries(unmapped.changed_fields || {})) { const tr = node('tr'); tr.append(propertyLabel(field, unmapped.source_category), node('td', propertyValue(field, change.previous)), node('td', propertyValue(field, change.latest))); body.append(tr); }
       table.append(body); detail.append(table); return;
     }
     const row = rows.find(item => key(item) === selected); if (!row) return;
@@ -104,7 +104,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
       const table = node('table', null, 'change-review-table'); const head = node('thead'); const header = node('tr');
       for (const title of ['Source / field', 'Last verified', 'Latest detected']) header.append(node('th', title)); head.append(header); table.append(head);
       const body = node('tbody');
-      for (const change of changes) { const tr = node('tr'); tr.append(propertyLabel(change.field || change.type, change.source), node('td', displayValue(change.previous)), node('td', displayValue(change.latest))); body.append(tr); }
+      for (const change of changes) { const tr = node('tr'); tr.append(propertyLabel(change.field || change.type, change.source), node('td', propertyValue(change.field, change.previous)), node('td', propertyValue(change.field, change.latest))); body.append(tr); }
       table.append(body); detail.append(table);
     } else if (state === 'BASELINE_REQUIRED') {
       for (const source of ['ifc', 'itemit']) {
@@ -152,6 +152,7 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
       for (const option of options) { const el = node('option', option.label); el.value = option.value; choice.append(el); }
       const policy = node('select'); for (const [value, title] of [['', 'Choose display-name handling'], ['retain', 'Retain custom display name'], ['regenerate', 'Generate a new display name']]) { const option = node('option', title); option.value = value; policy.append(option); }
       const preview = node('p', 'Select a replacement to preview the proposed name.');
+      const remapFields = node('div'); remapFields.hidden = true;
       if (state !== 'BOTH_DELETED' && resolutionAccess.can_remap) {
         if (state === 'IFC_DELETED') {
           const modelLabel = node('label', 'Replacement model'); const modelFilter = node('select');
@@ -162,11 +163,11 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
             for (const option of options.filter(item => !modelFilter.value || item.element.identity.modelKey === modelFilter.value)) { const item = node('option', option.label); item.value = option.value; choice.append(item); }
             preview.textContent = 'Select a replacement to preview the proposed name.';
           });
-          modelLabel.append(modelFilter); box.append(modelLabel);
+          modelLabel.append(modelFilter); remapFields.append(modelLabel);
         }
-        const replacementLabel = node('label', state === 'ITEMIT_DELETED' ? 'Replacement itemit asset' : 'Replacement IFC element'); replacementLabel.append(choice); box.append(replacementLabel);
-        if (row.display_name_source === 'CUSTOM') { const nameLabel = node('label', 'Custom display name'); nameLabel.append(policy); box.append(nameLabel); }
-        box.append(preview);
+        const replacementLabel = node('label', state === 'ITEMIT_DELETED' ? 'Replacement itemit asset' : 'Replacement IFC element'); replacementLabel.append(choice); remapFields.append(replacementLabel);
+        if (row.display_name_source === 'CUSTOM') { const nameLabel = node('label', 'Custom display name'); nameLabel.append(policy); remapFields.append(nameLabel); }
+        remapFields.append(preview);
         const updatePreview = () => {
           const selectedOption = options.find(option => option.value === choice.value);
           if (!selectedOption) { preview.textContent = 'Select a replacement to preview the proposed name.'; return; }
@@ -204,8 +205,15 @@ export function setupChangeReview({ capability, load, loadUnmapped = async () =>
       }
       const resolutionButtons = node('div', null, 'change-review-actions');
       const unlinkButton = node('button', 'Unlink mapping', 'secondary'); unlinkButton.type = 'button'; unlinkButton.disabled = busy || !resolutionAccess.can_unlink || !row.source_revision || !row.mapping_lifecycle_id; unlinkButton.addEventListener('click', () => void perform('UNLINK')); resolutionButtons.append(unlinkButton);
-      if (state !== 'BOTH_DELETED' && resolutionAccess.can_remap) { const button = node('button', state === 'ITEMIT_DELETED' ? 'Remap asset' : 'Remap IFC element'); button.type = 'button'; button.disabled = busy || !row.source_revision || !row.mapping_lifecycle_id; button.addEventListener('click', () => void perform('REMAP')); resolutionButtons.append(button); }
-      box.append(resolutionButtons); detail.append(box);
+      if (state !== 'BOTH_DELETED' && resolutionAccess.can_remap) {
+        const button = node('button', state === 'ITEMIT_DELETED' ? 'Remap asset' : 'Remap IFC element', 'secondary');
+        button.type = 'button'; button.disabled = busy || !row.source_revision || !row.mapping_lifecycle_id; button.setAttribute('aria-expanded', 'false');
+        button.addEventListener('click', () => { remapFields.hidden = !remapFields.hidden; button.setAttribute('aria-expanded', String(!remapFields.hidden)); });
+        const confirmRemap = node('button', 'Confirm remap'); confirmRemap.type = 'button'; confirmRemap.disabled = button.disabled; confirmRemap.addEventListener('click', () => void perform('REMAP'));
+        const confirmActions = node('div', null, 'change-review-actions'); confirmActions.append(confirmRemap);
+        remapFields.append(confirmActions); resolutionButtons.append(button);
+      }
+      box.append(resolutionButtons, remapFields); detail.append(box);
     }
   }
   function reload() {

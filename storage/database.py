@@ -113,10 +113,34 @@ def latest_completed_sync(db_path=DB_PATH, *, now=None):
 def mark_sync_process_completed(started_at, db_path=DB_PATH):
     """Mark the existing transactional success record after the full run returns."""
     with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
         ensure_sync_run_table(conn)
         columns = {row[1] for row in conn.execute('PRAGMA table_info(sync_runs)')}
         if 'process_completed_at' not in columns:
             conn.execute('ALTER TABLE sync_runs ADD COLUMN process_completed_at TEXT')
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if {'items', 'item_locations'} <= tables:
+            conn.execute('''CREATE TABLE IF NOT EXISTS completed_itemit_observations (
+                sync_started_at TEXT NOT NULL, item_id TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+                PRIMARY KEY(sync_started_at, item_id))''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS completed_itemit_checkpoints (
+                sync_started_at TEXT PRIMARY KEY, max_event_id INTEGER NOT NULL)''')
+            for item_id, raw, active, location in conn.execute('''SELECT i.id,i.raw_json,i.is_active,l.location
+                    FROM items i LEFT JOIN item_locations l ON l.item_id=i.id''').fetchall():
+                item = json.loads(raw)
+                snapshot = {key: item.get(key) for key in ('name', 'serial', 'description', 'type', 'archived')}
+                snapshot['description'] = item.get('description') or ''
+                snapshot['archived'] = bool(item.get('archived', False))
+                snapshot['current_location'] = location
+                snapshot['is_active'] = bool(active)
+                if 'item_collection_monitor_snapshots' in tables:
+                    membership = conn.execute('SELECT snapshot_json FROM item_collection_monitor_snapshots WHERE sync_started_at=? AND item_id=?', (started_at, item_id)).fetchone()
+                    if membership is not None:
+                        snapshot['collection_memberships'] = json.loads(membership[0])
+                conn.execute('INSERT OR REPLACE INTO completed_itemit_observations VALUES (?,?,?)',
+                             (started_at, item_id, json.dumps(snapshot, sort_keys=True)))
+            maximum = conn.execute('SELECT COALESCE(MAX(id),0) FROM change_events').fetchone()[0] if 'change_events' in tables else 0
+            conn.execute('INSERT OR REPLACE INTO completed_itemit_checkpoints VALUES (?,?)', (started_at, maximum))
         cursor = conn.execute(
             "UPDATE sync_runs SET process_completed_at = ? WHERE started_at = ? AND status = 'SUCCESS'",
             (datetime.now(timezone.utc).isoformat(), started_at),

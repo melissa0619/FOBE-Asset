@@ -6,6 +6,8 @@ The system combines a Vite/Three.js IFC viewer, Python itemit synchronization to
 
 `data/asset_sync.db` holds the synchronized itemit inventory and synchronization history; `data/unmapped_change_monitor.db` holds unmapped-change baselines and informational history; Firestore holds confirmed mappings, verified snapshots, reservations and archives. Raw IFC files are publishing inputs, generated IFC JSON indexes provide metadata, and fragment files provide the 3D geometry.
 
+Change Review compares selected IFC and ItemIT properties. Mapped changes remain pending until explicitly verified; unmapped modifications are informational and accumulate by property. See the technical guide for the monitored fields and limitations.
+
 ## Quick start (Windows)
 
 Install Node.js, Python 3.11 or compatible, Git and Node-RED. From the repository root:

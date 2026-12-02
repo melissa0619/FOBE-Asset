@@ -147,7 +147,7 @@ def run_sync(started_at):
     # has reviewed a complete snapshot and explicitly enables application.
     apply_memberships = os.getenv("ITEMIT_COLLECTION_SYNC_APPLY", "false").lower() in {"1", "true", "yes"}
     with sqlite3.connect(DB_PATH) as conn:
-        summary = reconcile(conn, membership_records, dry_run=not apply_memberships)
+        summary = reconcile(conn, membership_records, dry_run=not apply_memberships, run_started_at=started_at)
     print_collection_result(summary, "APPLY" if apply_memberships else "DRY_RUN")
 
 

@@ -2,10 +2,15 @@
 import csv
 import io
 import json
+import sys
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
 from firestore_mapping_store import is_active_mapping, mapping_document_id
 from display_name import resolved_display_name
+root = str(Path(__file__).resolve().parents[1])
+if root not in sys.path: sys.path.insert(0, root)
+from storage.change_properties import meaningful_mapped_changes
 
 REGISTER_COLUMNS = ['No.', 'Record Type', 'Mapping Display Name', 'Mapping Status', 'Review Status', 'Room', 'IFC Element Name', 'IFC Element Type', 'IFC Model', 'IFC Description', 'IFC Tag', 'itemit Asset Name', 'itemit Serial Number', 'itemit Location', 'itemit Description', 'itemit Collection', 'itemit Asset Type', 'Mapping Method', 'Mapping Created At (UTC+8)', 'Last Verified At (UTC+8)', 'Last Checked At (UTC+8)', 'Detected Changes', 'IFC Source Availability', 'itemit Source Availability', 'IFC GlobalId', 'itemit UUID', 'Mapping ID']
 CHANGE_COLUMNS = ['No.', 'Asset Name', 'Mapping Display Name', 'Mapping Status', 'Review Status', 'Room', 'Change Type', 'Source', 'Changed Property', 'Previous Value', 'Latest Value', 'Detected At (UTC+8)', 'Last Verified At (UTC+8)', 'IFC GlobalId', 'itemit UUID', 'Mapping ID']
@@ -29,7 +34,7 @@ def safe(value):
     return value
 
 def property_name(value):
-    return {'serial': 'Serial number', 'name': 'Asset name', 'ifc_name': 'IFC element name', 'description': 'Description'}.get(value, str(value or '').replace('_', ' ').capitalize())
+    return {'serial': 'Serial number', 'name': 'Asset name', 'ifc_name': 'Element name', 'ifc_type': 'IFC type', 'ifc_description': 'Description', 'ifc_object_type': 'Object type', 'ifc_tag': 'Tag', 'ifc_classification': 'Classification', 'description': 'Description', 'type': 'Asset type', 'current_location': 'Location', 'collections': 'Collections', 'archived': 'Archived status'}.get(value, str(value or '').replace('_', ' ').capitalize())
 
 def review(mapping):
     if mapping.get('unavailable_sources'): return 'Source unavailable'
@@ -41,7 +46,7 @@ def csv_bytes(columns, rows):
     return ('\ufeff' + output.getvalue()).encode('utf-8')
 
 def build_reports(mappings, ifc_records, assets, unmapped):
-    mappings = [m for m in mappings if is_active_mapping(m)]
+    mappings = [{**m, 'detected_changes': meaningful_mapped_changes(m.get('detected_changes'))} for m in mappings if is_active_mapping(m)]
     ifc = {(x['model_key'], x['ifc_global_id']): x for x in ifc_records}; items = {x['id']: x for x in assets}
     mapped_ifc = {(m['model_key'], m['ifc_global_id']) for m in mappings}; mapped_items = {m['itemit_item_id'] for m in mappings}
     if len(mapped_ifc) != len(mappings) or len(mapped_items) != len(mappings): raise ValueError('Duplicate active mapping identities')

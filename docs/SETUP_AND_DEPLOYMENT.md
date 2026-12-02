@@ -111,6 +111,45 @@ The `FOBE Asset Management` startup task is designed to run `scripts\start_all.b
 
 The deployment branch also supplies `scripts\install_startup_task.bat`, which directly registers an ONLOGON task and is not a preview. The separate `FOBE-API\scripts\install_sync_task.ps1` registers a weekly task; do not run it alongside the controller schedule without first resolving duplicate ownership. Neither script was executed during the merge.
 
+### Change monitoring database upgrade and rollback
+
+Plan a maintenance window. Stop every mapping writer, FastAPI instance, refresh worker and synchronizer, including external clients; wait for any in-flight synchronization to finish and confirm the lock owner has exited. Do not delete a lock whose owner is active or uncertain. Back up both databases and any matching WAL/SHM sidecars together while all writers are stopped. For the combined task, an authorized operator can run the following in PowerShell from the repository root after confirming the task name and other writer ownership:
+
+```powershell
+schtasks /Change /TN "FOBE Asset Management" /Disable
+.\scripts\stop_all.bat
+# Confirm all writers and the synchronization lock owner have stopped before continuing.
+$backupDir = Join-Path $env:USERPROFILE ('FOBE-sqlite-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+Get-ChildItem .\data -File | Where-Object { $_.Name -match '^(asset_sync|unmapped_change_monitor)\.db(-wal|-shm)?$' } | Copy-Item -Destination $backupDir
+Get-ChildItem $backupDir | Select-Object Name, Length
+```
+
+Confirm that both `.db` files and every sidecar present in `data` are in the backup. Preserve the whole directory. Deploy the reviewed application code, re-enable and start the task, and inspect `scripts\check_services.bat`, FastAPI `/health` and application logs. The monitoring tables are initialized by the application on first monitoring use; the ItemIT observation and checkpoint tables are initialized at the next **successful** synchronization, and collection snapshots only during complete applied membership synchronization. Do not initiate a synchronization merely to perform the upgrade without the operator's authorization. Check the actual database schemas after the corresponding operation with:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('file:data/unmapped_change_monitor.db?mode=ro',uri=True); print('monitor integrity:',c.execute('pragma integrity_check').fetchone()[0]); print('tables:',list(c.execute('pragma table_list'))); print('current columns:',list(c.execute('pragma table_info(informational_current)')))"
+.\.venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('file:data/asset_sync.db?mode=ro',uri=True); print('inventory integrity:',c.execute('pragma integrity_check').fetchone()[0]); print('tables:',list(c.execute('pragma table_list')))"
+```
+
+For rollback, first disable the task again, request controller shutdown, and confirm **all** database writers and lock owners are stopped. Restore the previous application version and move the current database files and sidecars to a separate protected incident directory. Copy the complete original backup set, including sidecars, back into `data`; never combine a database from one backup with WAL/SHM files from another. Verify integrity before re-enabling and restarting the previously approved services. Restoring a database backup also rolls back data recorded after that backup; coordinate any newer mappings and Firestore state before doing so. Do not execute this procedure against production during development.
+
+```powershell
+schtasks /Change /TN "FOBE Asset Management" /Disable
+.\scripts\stop_all.bat
+# Confirm all writers and the synchronization lock owner have stopped.
+# Set $backupDir to the verified backup directory from the upgrade.
+if (-not (Test-Path (Join-Path $backupDir 'asset_sync.db')) -or -not (Test-Path (Join-Path $backupDir 'unmapped_change_monitor.db'))) { throw 'Both verified backup databases are required; rollback stopped.' }
+$incidentDir = Join-Path $env:USERPROFILE ('FOBE-sqlite-incident-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $incidentDir -Force | Out-Null
+Get-ChildItem .\data -File | Where-Object { $_.Name -match '^(asset_sync|unmapped_change_monitor)\.db(-wal|-shm)?$' } | Move-Item -Destination $incidentDir
+Get-ChildItem $backupDir -File | Where-Object { $_.Name -match '^(asset_sync|unmapped_change_monitor)\.db(-wal|-shm)?$' } | Copy-Item -Destination .\data
+# Run the read-only integrity commands above and verify the restored code first.
+schtasks /Change /TN "FOBE Asset Management" /Enable
+schtasks /Run /TN "FOBE Asset Management"
+.\scripts\check_services.bat
+```
+
 Preview only, without changing Task Scheduler:
 
 ```powershell
